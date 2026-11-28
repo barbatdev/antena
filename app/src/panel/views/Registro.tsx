@@ -1,6 +1,6 @@
 // Registro (v2): directos anteriores y archivos de media/, como listado → slide.
-import { useEffect, useState } from 'react';
-import { enc, get, post, put } from '../../lib/api';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { del, enc, get, post, put } from '../../lib/api';
 import { live, useLive } from '../../lib/live';
 import { countRender } from '../../lib/render-count';
 import { confirmDelete, copy, guard } from '../../lib/ui';
@@ -9,7 +9,7 @@ import { go } from '../router';
 import type { AppState, MediaItem } from '../../lib/types';
 import { MediaThumb, UploadBar, useUploader } from './General';
 import { SessionDetail, SessionList, type SummaryState } from './directos/Explorer';
-import { dateTime, duration, plural, type Past, type Summary } from './directos/model';
+import { dateTime, duration, nextSelection, plural, type Past, type Summary } from './directos/model';
 
 // ---------- directos anteriores ----------
 function DirectoSlide({ id, tab, summary, retry }: { id: string; tab: string; summary: SummaryState; retry: () => void }) {
@@ -50,10 +50,37 @@ function DirectoSlide({ id, tab, summary, retry }: { id: string; tab: string; su
       : <Box title="Resumen en Markdown">{markdown.error ? <p role="alert">No se pudo cargar el resumen en Markdown.</p> : <pre className="lv-pre">{md}</pre>}</Box>}
   </Slide>;
 }
+/** The stream column ends 18 px above the window's bottom wherever the page is scrolled, so its height depends on where the page
+ *  leaves the explorer. The explorer publishes its distance from the window's top as --dx-y (a style write, no React render per
+ *  scroll event) and panel.css does the arithmetic. */
+function useWindowTop(ref: RefObject<HTMLElement | null>) {
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    let frame = 0;
+    const publish = () => { frame = 0; el.style.setProperty('--dx-y', `${el.getBoundingClientRect().top}px`); };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(publish); };
+    publish();
+    window.addEventListener('scroll', schedule, { passive: true });
+    window.addEventListener('resize', schedule);
+    // What changes the height above the explorer (a wrapped title, the offline banner, a late font) resizes its parent too.
+    const observer = new ResizeObserver(schedule);
+    if (el.parentElement) observer.observe(el.parentElement);
+    return () => {
+      window.removeEventListener('scroll', schedule);
+      window.removeEventListener('resize', schedule);
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [ref]);
+}
 export function Directos({ parts }: { parts: string[] }) {
   countRender('panel/Directos');
   const types = useLive(s => s.types);
+  const explorer = useRef<HTMLDivElement>(null);
+  useWindowTop(explorer);
   const [past, setPast] = useState<Past[]>([]);
+  const [currentId, setCurrentId] = useState<string | null>(null);
   const [listState, setListState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [listAttempt, setListAttempt] = useState(0);
   const [selected, setSelected] = useState<string | null>(parts[1] || null);
@@ -71,7 +98,7 @@ export function Directos({ parts }: { parts: string[] }) {
       const list = (result.past || []).filter(p => p.id !== current?.id);
       if (current?.endedAt) list.push(current);
       list.sort((a, b) => (Date.parse(b.startedAt || '') || 0) - (Date.parse(a.startedAt || '') || 0));
-      setPast(list); setSelected(id => id || list[0]?.id || null); setListState('ready');
+      setPast(list); setCurrentId(current?.id ?? null); setSelected(id => id || list[0]?.id || null); setListState('ready');
     }).catch(() => { if (active) setListState('error'); });
     return () => { active = false; };
   }, [listAttempt]);
@@ -90,16 +117,29 @@ export function Directos({ parts }: { parts: string[] }) {
     setPast(list => list.map(p => p.id === id ? { ...p, title } : p));
     setSummary(s => s.id === id && s.data ? { ...s, data: { ...s.data, title } } : s);
   });
+  const filtered = past.filter(p => f.match(p.title, dateTime(p.startedAt)));
+  // Only archived streams reach the API (the button is disabled for the rest); a refusal comes back as a toast.
+  const remove = guard(async (id: string) => {
+    if (!confirmDelete(past.find(p => p.id === id)?.title, 'este directo')) return;
+    await del(`/api/sessions/${enc(id)}`);
+    setPast(list => list.filter(p => p.id !== id));
+    setSelected(sel => sel === id ? nextSelection(filtered, id) : sel);
+    setSummary(s => s.id === id ? { id: null, data: null, loading: false, error: false } : s);
+    if (open === id) go('#/directos');
+  });
   return <>
     <PageHead crumb={`Registro · ${plural(past.length, 'directo', 'directos')}`} title="Directos anteriores"
       desc="Elige un directo y explora sus métricas sin perder la comparación."
       actions={<a className="eg-btn eg-btn--ghost eg-btn--sm" href="#/general/directos">Cuántos se guardan</a>} />
-    <div className="dx-explorer">
-      <SessionList past={past} filtered={past.filter(p => f.match(p.title, dateTime(p.startedAt)))} query={f.q} onQuery={f.setQ}
+    <div className="dx-explorer" ref={explorer}>
+      <SessionList past={past} filtered={filtered} query={f.q} onQuery={f.setQ}
         selected={selected} onSelect={setSelected} loading={listState === 'loading'} error={listState === 'error'} retry={() => setListAttempt(n => n + 1)} />
-      <SessionDetail selected={selected} session={past.find(p => p.id === selected)} summary={summary} retry={retrySummary} types={types} onRename={rename} />
+      {/* The footnote sits under the detail: nothing may hang below the explorer, or the column could not end at the window's bottom. */}
+      <div className="dx-main">
+        <SessionDetail selected={selected} session={past.find(p => p.id === selected)} summary={summary} retry={retrySummary} types={types} currentId={currentId} onRename={rename} onDelete={remove} />
+        <p className="dx-foot">Cobertura: tiempo con muestras de espectadores sobre la duración. Las plataformas no se suman; un dato ausente no es cero.</p>
+      </div>
     </div>
-    <p className="dx-foot">Cobertura: tiempo con muestras de espectadores sobre la duración. Las plataformas no se suman; un dato ausente no es cero.</p>
     {open ? <DirectoSlide key={open} id={open} summary={summary} retry={retrySummary} tab={['resumen', 'cronologia', 'marcas', 'exportar'].includes(parts[2]) ? parts[2] : 'resumen'} /> : null}
   </>;
 }

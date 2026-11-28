@@ -15,6 +15,17 @@ export type Summary = Omit<Past, 'events'> & {
   totals?: Record<string, number>; credits?: { title: string; names: string[] }[];
 };
 export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+/** Why a stream cannot be deleted right now (null = it can). The ended current stream is in the list but not archived yet. */
+export const deleteBlockReason = (session: Pick<Past, 'id' | 'pending'> | undefined, currentId?: string | null): string | null =>
+  !session ? 'Este directo no está en la lista'
+    : session.id === currentId ? 'Es el directo actual; se podrá borrar cuando empiece otro'
+    : session.pending ? 'Se podrá borrar cuando termine de archivarse'
+    : null;
+/** Id to select once `id` is gone: the stream that takes its place in the list, else the one before it; null when none is left. */
+export const nextSelection = (list: Pick<Past, 'id'>[], id: string): string | null => {
+  const rest = list.filter(p => p.id !== id);
+  return rest[Math.min(Math.max(list.findIndex(p => p.id === id), 0), rest.length - 1)]?.id ?? null;
+};
 export const platforms: Platform[] = ['twitch', 'youtube'];
 export const platformNames: Record<Platform, string> = { twitch: 'Twitch', youtube: 'YouTube' };
 export const hasMetrics = (p: Pick<Past, 'viewerMetrics' | 'chatMetrics'>) => platforms.some(platform => !!p.viewerMetrics?.[platform] || !!p.chatMetrics?.[platform]);

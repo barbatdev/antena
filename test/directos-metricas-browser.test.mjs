@@ -1,7 +1,7 @@
 // #114 · S1–S6: synthetic archives exercised through the panel and its public HTTP API.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createApp } from '../src/server.mjs';
@@ -73,7 +73,7 @@ async function fixture(t, { current, extraArchives = [], archiveEntries = archiv
   const requests = [];
   const get = app.session.get.bind(app.session);
   app.session.get = async id => { requests.push(id); return get(id); };
-  return { app, base, requests, releases, open: async (hash = '#/directos') => {
+  return { app, base, dataDir, requests, releases, open: async (hash = '#/directos') => {
     chrome = await openChromePage(bin, base + '/' + hash);
     await chrome.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     return chrome;
@@ -155,10 +155,12 @@ test('#114: lista desplazable, búsqueda, resumen completo y diseño adaptable',
   assert.match(await dom(c, `document.querySelector('#detalle .dx-detail-head p').textContent`), /4 min/);
   const region = `document.querySelector('[role="region"][aria-label*="directos"]')`;
   assert.equal(await dom(c, `(() => { const e = ${region}; e.focus(); return document.activeElement === e; })()`), true);
-  const layout = await dom(c, `(() => { const r = ${region}, list = r.closest('section'), detail = document.querySelector('#detalle');
-    return { list: list.getBoundingClientRect().height, detail: detail.getBoundingClientRect().height,
-      client: r.clientHeight, scroll: r.scrollHeight, overflow: getComputedStyle(r).overflowY }; })()`);
-  assert.ok(layout.list <= layout.detail + 1, JSON.stringify(layout));
+  const layout = await dom(c, `(() => { const r = ${region};
+    return { client: r.clientHeight, scroll: r.scrollHeight, overflow: getComputedStyle(r).overflowY }; })()`);
+  // The column follows the window, no longer the detail's height (delete-past-sessions S5; its geometry is pinned below).
+  await fontsReady(c);
+  const column = await measure(c);
+  assert.ok(reachesBottom(column), JSON.stringify(column));
   assert.ok(layout.scroll > layout.client && ['auto', 'scroll'].includes(layout.overflow), JSON.stringify(layout));
   await dom(c, setSearch('antiguo'));
   await wait(c, `!!${row('Directo antiguo')} && !${row('Directo automático')}`);
@@ -279,4 +281,258 @@ test('#114: directo actual terminado aparece una vez y el directo en curso queda
   assert.equal(await dom(c2, `document.querySelector('main .view-head .crumb').textContent.trim()`), 'Registro · 12 directos');
   assert.equal(await dom(c2, `${row('Directo automático')}.querySelector('button').getAttribute('aria-pressed')`), 'true');
   assert.deepEqual(g.requests, ['z-auto']);
+});
+
+// Delete past streams (odd/tasks/delete-past-sessions.md): S5 is the geometry of the «Directos recientes» column, S1/S2 the
+// panel half of the delete flow (the API and the files are pinned in session-delete.test.mjs).
+const metricsLoaded = `!!document.querySelector('#detalle svg[role="img"]')`;
+const noMetricsLoaded = `document.querySelector('#detalle').textContent.includes('no son valores cero')`;
+const viewport = (c, width, height) => c.cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+// `top` is a number or a JS expression.
+const scrollPage = (c, top) => dom(c, `window.scrollTo({ top: ${top}, behavior: 'instant' })`);
+// Web fonts change text metrics: measure once they are in.
+const fontsReady = c => dom(c, 'document.fonts.ready.then(() => true)');
+// Boxes and computed layout of the column. `spill`: a direct child of the card ends below it (the card never scrolls by
+// itself, its scroll region absorbs the surplus). `.dx-list.scrollHeight` is not used: the absolute .sr-only labels of the
+// rows count as its overflow now that the card is positioned. `pageScroll`: how far the page can scroll.
+const geometry = `(() => { const box = e => { const { top, bottom, left, right, height } = e.getBoundingClientRect(); return { top, bottom, left, right, height }; };
+  const list = document.querySelector('.dx-list'), scroll = list.querySelector('.dx-scroll'), card = list.getBoundingClientRect();
+  return { viewport: innerHeight, scrollY, pageScroll: document.documentElement.scrollHeight - innerHeight, list: box(list), scroll: box(scroll),
+    detail: box(document.querySelector('#detalle')), explorer: box(document.querySelector('.dx-explorer')), foot: box(document.querySelector('.dx-foot')),
+    position: getComputedStyle(list).position, top: getComputedStyle(list).top, maxHeight: getComputedStyle(scroll).maxHeight,
+    overflow: getComputedStyle(scroll).overflowY, client: scroll.clientHeight, content: scroll.scrollHeight,
+    pageBottom: getComputedStyle(document.querySelector('main')).paddingBottom,
+    spill: [...list.children].some(e => e.getBoundingClientRect().bottom > card.bottom + 0.5) }; })()`;
+// The column follows the page from a scroll, resize or observer callback queued for the next frame: measure three frames later.
+const measure = c => dom(c, `new Promise(resolve => { let frames = 0; const tick = () => ++frames < 3 ? requestAnimationFrame(tick) : resolve(${geometry}); requestAnimationFrame(tick); })`);
+// «Llega hasta abajo»: the column ends 18 px above the window's bottom edge, the same 18 px it keeps from the top.
+const reachesBottom = g => Math.abs(g.list.bottom - (g.viewport - 18)) <= 2;
+
+test('Borrar directos S5: la columna de directos llega hasta abajo sea cual sea el detalle y desplaza por dentro', { timeout: 90000 }, async t => {
+  const f = await fixture(t); if (!f) return;
+  const c = await f.open();
+  await wait(c, `!!${row('Directo automático')} && ${metricsLoaded}`);
+  await viewport(c, 1600, 1000);
+  await fontsReady(c);
+  assert.equal(await dom(c, `document.querySelector('.dx-list .lv-panel-h p').textContent.trim()`), '12 directos · más recientes primero');
+  const rows = `[...document.querySelectorAll('.dx-scroll article')]`;
+  // A stream without metrics gives the short detail of the report, one with metrics a taller one: the column is the same.
+  const shapes = [];
+  for (const [title, ready] of [['Directo antiguo', noMetricsLoaded], ['Directo automático', metricsLoaded]]) {
+    await dom(c, select(title));
+    await wait(c, `document.querySelector('#detalle h2')?.textContent === ${JSON.stringify(title)} && ${ready}`);
+    const g = await measure(c), note = JSON.stringify({ title, ...g });
+    assert.ok(g.list.top > 18 && Math.abs(g.list.top - g.detail.top) <= 1, `la columna arranca bajo la cabecera, a la altura del detalle: ${note}`);
+    assert.ok(reachesBottom(g), `la columna termina 18 px por encima del borde inferior de la ventana: ${note}`);
+    assert.ok(g.list.height > g.detail.height, `la columna es más alta que el detalle: ${note}`);
+    assert.ok(g.scrollY === 0 && g.pageScroll <= 1, `un detalle más corto que la columna no hace que la página se desplace: ${note}`);
+    assert.ok(!g.spill && g.list.bottom - g.scroll.bottom <= 2, `la zona desplazable llega al fondo de la tarjeta, sin hueco debajo: ${note}`);
+    assert.ok(g.content > g.client && ['auto', 'scroll'].includes(g.overflow), `la lista desplaza por dentro: ${note}`);
+    shapes.push(g);
+  }
+  assert.ok(shapes[0].detail.height < shapes[1].detail.height, JSON.stringify(shapes));
+  assert.ok(Math.abs(shapes[0].list.bottom - shapes[1].list.bottom) < 0.5, JSON.stringify(shapes));
+  // The report showed a single row with empty space under it: several are visible now, without scrolling.
+  const visible = await dom(c, `(() => { const view = document.querySelector('.dx-scroll'), frame = view.getBoundingClientRect(); view.scrollTop = 0;
+    return ${rows}.filter(e => { const r = e.getBoundingClientRect(); return r.top >= frame.top - 1 && r.bottom <= frame.bottom + 1; }).length; })()`);
+  assert.ok(visible >= 4, `se ven varios directos sin desplazar: ${visible}`);
+  // The last stream is reachable inside the card.
+  const last = await dom(c, `(() => { const view = document.querySelector('.dx-scroll'); view.scrollTop = view.scrollHeight;
+    const e = ${rows}.at(-1), r = e.getBoundingClientRect(), frame = view.getBoundingClientRect();
+    return { title: e.querySelector('h3').textContent.trim(), shown: r.top >= frame.top - 1 && r.bottom <= frame.bottom + 1 }; })()`);
+  assert.deepEqual(last, { title: 'Directo de relleno 7', shown: true });
+  // It follows the window; a very short window keeps the minimum that leaves the list usable.
+  await viewport(c, 1600, 700);
+  const short = await measure(c);
+  assert.ok(reachesBottom(short) && !short.spill, `ventana de 700 px: ${JSON.stringify(short)}`);
+  await viewport(c, 1600, 340);
+  const tiny = await measure(c);
+  assert.ok(Math.abs(tiny.list.height - 320) <= 1 && !tiny.spill, `ventana de 340 px: ${JSON.stringify(tiny)}`);
+});
+
+test('Borrar directos S5: con un detalle más alto que la ventana, la columna queda fija arriba y sigue llegando hasta abajo mientras la página se desplaza', { timeout: 90000 }, async t => {
+  const f = await fixture(t); if (!f) return;
+  const c = await f.open();
+  await wait(c, `!!${row('Directo automático')} && ${metricsLoaded}`);
+  // A short window makes the detail with metrics (the selected one) taller than the column: the page scrolls and the column sticks.
+  await viewport(c, 1440, 520);
+  await fontsReady(c); await scrollPage(c, 0);
+  const rest = await measure(c), note = value => JSON.stringify(value);
+  assert.deepEqual([rest.position, rest.top], ['sticky', '18px'], note(rest));
+  assert.ok(rest.detail.height > rest.list.height + 100 && rest.pageScroll > 100, `el detalle es más alto que la columna y la página se desplaza: ${note(rest)}`);
+  assert.ok(rest.list.top > 18 && Math.abs(rest.list.top - rest.detail.top) <= 1, `sin desplazar, la columna arranca bajo la cabecera: ${note(rest)}`);
+  assert.ok(reachesBottom(rest), `sin desplazar, la columna ya termina 18 px por encima del borde inferior: ${note(rest)}`);
+  // The header leaves first and the column goes up with the page; from 18 px below the top edge it sticks. It ends at the bottom throughout.
+  const lead = rest.list.top - 18;
+  for (const y of [lead / 2, lead, lead + 60, rest.pageScroll]) {
+    await scrollPage(c, y);
+    const g = await measure(c), at = note({ y, ...g });
+    assert.ok(Math.abs(g.scrollY - y) <= 1, `la página llegó a ${y}: ${at}`);
+    assert.ok(reachesBottom(g), `con ${Math.round(y)} px desplazados la columna termina 18 px por encima del borde inferior: ${at}`);
+    assert.ok(Math.abs(g.list.top - Math.max(18, rest.list.top - g.scrollY)) <= 2, `la columna sube con la página hasta quedar a 18 px de arriba: ${at}`);
+    assert.ok(Math.abs(rest.detail.top - g.detail.top - g.scrollY) <= 1, `el detalle sube con la página: ${at}`);
+  }
+  // At the end of the page the column keeps ending at the bottom, and the footnote sits under the detail beside it, not under it.
+  const end = await measure(c);
+  assert.ok(end.scrollY >= end.pageScroll - 1, note(end));
+  assert.ok(Math.abs(end.list.top - 18) <= 2, `al final la columna sigue a 18 px de arriba: ${note(end)}`);
+  assert.ok(Math.abs(end.explorer.bottom - (end.viewport - 18)) <= 2, `al final de la página quedan 18 px bajo la columna y el detalle: ${note(end)}`);
+  assert.ok(end.foot.left >= end.list.right && end.foot.top >= end.detail.bottom && end.foot.bottom <= end.viewport, `la nota sigue al detalle, a la derecha de la columna: ${note(end)}`);
+  // A wheel gesture over the column scrolls the list; the page keeps its place.
+  await scrollPage(c, lead + 60);
+  const pinned = await measure(c);
+  await c.cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: Math.round((pinned.scroll.left + pinned.scroll.right) / 2), y: Math.round(pinned.scroll.top + 120), deltaX: 0, deltaY: 300 });
+  await wait(c, `document.querySelector('.dx-scroll').scrollTop > 0`);
+  assert.ok(Math.abs(await dom(c, 'scrollY') - pinned.scrollY) < 1, note(pinned));
+});
+
+test('Borrar directos S5: la columna sigue llegando hasta abajo cuando cambia la altura de lo que tiene encima', { timeout: 90000 }, async t => {
+  const f = await fixture(t); if (!f) return;
+  const c = await f.open();
+  await wait(c, `!!${row('Directo automático')} && ${metricsLoaded}`);
+  await viewport(c, 1600, 1000);
+  await fontsReady(c);
+  const rest = await measure(c), head = `document.querySelector('main .view-head')`;
+  assert.ok(reachesBottom(rest), JSON.stringify(rest));
+  // A banner, a wrapped title or a late font moves the column without any scroll or resize: it still ends at the bottom.
+  for (const [padding, extra] of [['74px', 60], ['', 0]]) {
+    await dom(c, `${head}.style.paddingBottom = ${JSON.stringify(padding)}`);
+    await wait(c, `Math.abs(document.querySelector('.dx-list').getBoundingClientRect().bottom - (innerHeight - 18)) <= 2`);
+    const g = await measure(c), note = JSON.stringify({ extra, ...g });
+    assert.ok(Math.abs(g.list.top - rest.list.top - extra) <= 1, `la cabecera cambió de altura: ${note}`);
+    assert.ok(reachesBottom(g) && g.pageScroll <= 1, `la columna sigue llegando hasta abajo, sin que la página se desplace: ${note}`);
+  }
+});
+
+test('Borrar directos S5: desde 960 px hay dos columnas con la lista fija; por debajo se apilan y la lista conserva su máximo de 60vh', { timeout: 90000 }, async t => {
+  const f = await fixture(t); if (!f) return;
+  const c = await f.open();
+  await wait(c, `!!${row('Directo automático')} && ${metricsLoaded}`);
+  for (const [width, stacked] of [[959, true], [960, false]]) {
+    await viewport(c, width, 900); await fontsReady(c);
+    const g = await measure(c), note = JSON.stringify({ width, ...g });
+    assert.equal(g.position, stacked ? 'static' : 'sticky', note);
+    assert.equal(g.pageBottom, stacked ? '60px' : '18px', `la página conserva su margen inferior cuando se apila: ${note}`);
+    assert.match(await dom(c, `document.querySelector('.dx-foot').textContent`), /^Cobertura: .* un dato ausente no es cero\.$/);
+    assert.ok(g.foot.top >= g.detail.bottom, `la nota sigue al detalle: ${note}`);
+    if (stacked) {
+      assert.ok(g.detail.top >= g.list.bottom, `el detalle queda bajo la lista: ${note}`);
+      assert.ok(Math.abs(parseFloat(g.maxHeight) - g.viewport * 0.6) <= 1 && Math.abs(g.scroll.height - g.viewport * 0.6) <= 1, `la zona desplazable mide 60vh: ${note}`);
+      assert.ok(g.content > g.client && ['auto', 'scroll'].includes(g.overflow), note);
+    } else {
+      assert.ok(Math.abs(g.list.top - g.detail.top) <= 1 && g.detail.left >= g.list.right, `dos columnas: ${note}`);
+      assert.ok(g.foot.left >= g.list.right, `la nota queda bajo el detalle, no bajo la lista: ${note}`);
+      assert.equal(g.maxHeight, 'none', note);
+      assert.ok(reachesBottom(g), note);
+    }
+  }
+});
+
+const crumb = `document.querySelector('main .view-head .crumb').textContent.trim()`;
+const titles = `[...document.querySelectorAll('[role="region"][aria-label*="directos"] article h3')].map(e => e.textContent.trim())`;
+const pressed = `[...document.querySelectorAll('[role="region"][aria-label*="directos"] button[aria-pressed="true"]')].map(e => e.closest('article').querySelector('h3').textContent.trim())`;
+const deleteButton = `[...document.querySelectorAll('#detalle button')].find(e => e.textContent.trim() === 'Borrar directo…')`;
+const deleteState = `(() => { const e = ${deleteButton}, why = document.getElementById('dx-delete-reason');
+  return { disabled: e.disabled, title: e.getAttribute('title'), describedBy: e.getAttribute('aria-describedby'), reason: why ? why.textContent : null }; })()`;
+// The panel asks through window.confirm: answer it and keep what it was asked.
+const answerConfirm = answer => `(() => { window.__confirms = window.__confirms || []; window.confirm = message => { window.__confirms.push(message); return ${answer}; }; })()`;
+const sessionsDir = f => path.join(f.dataDir, 'sessions');
+// A delete stays paused until the first push reconciliation has classified every archive (as in session-delete.test.mjs).
+async function deletable(f) {
+  for (let i = 0; i < 100 && f.app.session.preserveArchived('ready-probe') !== false; i++) await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(f.app.session.preserveArchived('ready-probe'), false, 'la reconciliación inicial terminó');
+}
+// The ids the panel asks the API to delete.
+function spyDeletes(f) {
+  const ids = [], run = f.app.session.deleteArchived.bind(f.app.session);
+  f.app.session.deleteArchived = async id => { ids.push(id); return run(id); };
+  return ids;
+}
+
+test('Borrar directos S1: el panel pide confirmación, borra el directo archivado y selecciona el siguiente', { timeout: 90000 }, async t => {
+  const f = await fixture(t); if (!f) return;
+  const deletes = spyDeletes(f);
+  const c = await f.open();
+  await wait(c, `!!${row('Directo automático')} && ${metricsLoaded}`);
+  await dom(c, select('Directo parcial'));
+  await wait(c, `document.querySelector('#detalle h2')?.textContent === 'Directo parcial' && document.querySelector('#detalle').textContent.includes('sin datos de chat')`);
+  const before = await dom(c, titles);
+  assert.equal(before.length, 12);
+  assert.equal(await dom(c, crumb), 'Registro · 12 directos');
+  // An archived stream offers the delete without a reason.
+  assert.deepEqual(await dom(c, deleteState), { disabled: false, title: null, describedBy: null, reason: null });
+  await deletable(f);
+
+  // Declining the confirmation sends nothing and changes nothing.
+  await dom(c, answerConfirm(false));
+  await dom(c, `${deleteButton}.click()`);
+  assert.deepEqual(await dom(c, 'window.__confirms'), ['¿Borrar «Directo parcial»?']);
+  assert.equal(await dom(c, `fetch('/api/sessions').then(r => r.json()).then(s => s.past.length)`), 12);
+  assert.deepEqual(deletes, []);
+  assert.deepEqual(await dom(c, titles), before);
+  assert.equal(await dom(c, crumb), 'Registro · 12 directos');
+  assert.deepEqual(await dom(c, pressed), ['Directo parcial']);
+  await access(path.join(sessionsDir(f), 'y-partial.json'));
+
+  // Accepting removes that stream only; the one that takes its place is selected and its summary loaded.
+  await dom(c, answerConfirm(true));
+  await dom(c, `${deleteButton}.click()`);
+  await wait(c, `!${row('Directo parcial')} && document.querySelector('#detalle h2')?.textContent === 'Directo antiguo' && ${noMetricsLoaded}`);
+  assert.deepEqual(await dom(c, 'window.__confirms'), ['¿Borrar «Directo parcial»?', '¿Borrar «Directo parcial»?']);
+  assert.deepEqual(deletes, ['y-partial']);
+  assert.deepEqual(await dom(c, titles), before.filter(title => title !== 'Directo parcial'));
+  assert.equal(await dom(c, crumb), 'Registro · 11 directos');
+  assert.equal(await dom(c, `document.querySelector('.dx-list .lv-panel-h p').textContent.trim()`), '11 directos · más recientes primero');
+  assert.deepEqual(await dom(c, pressed), ['Directo antiguo']);
+  assert.deepEqual(f.requests, ['z-auto', 'y-partial', 'x-legacy']);
+  const kept = archives.filter(a => a.id !== 'y-partial').map(a => a.id).sort();
+  const files = await readdir(sessionsDir(f));
+  assert.deepEqual(files.filter(name => name.startsWith('y-partial.')), [], 'el archivo y su caché .meta.json ya no existen');
+  assert.deepEqual(files.filter(name => !name.endsWith('.meta.json')).sort(), kept.map(id => `${id}.json`));
+  const { past } = await (await fetch(f.base + '/api/sessions')).json();
+  assert.deepEqual(past.map(s => s.id).sort(), kept);
+});
+
+test('Borrar directos S2: no se ofrece borrar el directo actual ni el que se archiva, y un rechazo del servidor no cambia nada', { timeout: 90000 }, async t => {
+  const ended = archived('current-ended', 'Directo recién finalizado', at(0, start + 86_400_000), { meldAutoSession: true });
+  const f = await fixture(t, { current: ended }); if (!f) return;
+  const deletes = spyDeletes(f);
+  // The list payload flags a stream still being archived the way Session.list does.
+  const list = f.app.session.list.bind(f.app.session);
+  f.app.session.list = async options => (await list(options)).map(s => s.id === 'y-partial' ? { ...s, pending: true } : s);
+  const reasons = { current: 'Es el directo actual; se podrá borrar cuando empiece otro', pending: 'Se podrá borrar cuando termine de archivarse',
+    push: 'Este directo tiene métricas pendientes de enviar o de comprobar; vuelve a intentarlo más tarde.' };
+  const c = await f.open();
+  await wait(c, `document.querySelector('#detalle h2')?.textContent === 'Directo recién finalizado' && !!document.querySelector('#detalle .dx-detail-body')`);
+  // Were a disabled button to fire, the confirmation would be accepted and the delete would go ahead.
+  await dom(c, answerConfirm(true));
+  // The current stream ended but not archived yet: it is listed, and it cannot be deleted.
+  assert.equal(await dom(c, crumb), 'Registro · 13 directos');
+  assert.deepEqual(await dom(c, deleteState), { disabled: true, title: reasons.current, describedBy: 'dx-delete-reason', reason: reasons.current });
+  await dom(c, `${deleteButton}.click()`);
+  // A stream still being archived.
+  await dom(c, select('Directo parcial'));
+  await wait(c, `document.querySelector('#detalle h2')?.textContent === 'Directo parcial'`);
+  assert.deepEqual(await dom(c, deleteState), { disabled: true, title: reasons.pending, describedBy: 'dx-delete-reason', reason: reasons.pending });
+  assert.match(await dom(c, `${row('Directo parcial')}.textContent`), /Archivándose/);
+  await dom(c, `${deleteButton}.click()`);
+  assert.deepEqual(await dom(c, 'window.__confirms'), []);
+  assert.deepEqual(deletes, []);
+  // An archived stream whose metrics still wait for the push export: the button is offered, the server refuses, nothing changes.
+  await deletable(f);
+  const keep = f.app.session.preserveArchived;
+  f.app.session.preserveArchived = id => id === 'z-auto' || keep(id);
+  await dom(c, select('Directo automático'));
+  await wait(c, `document.querySelector('#detalle h2')?.textContent === 'Directo automático' && ${metricsLoaded}`);
+  assert.deepEqual(await dom(c, deleteState), { disabled: false, title: null, describedBy: null, reason: null });
+  await dom(c, `${deleteButton}.click()`);
+  await wait(c, `document.querySelector('.toast.on.err')?.textContent === ${JSON.stringify(reasons.push)}`);
+  assert.deepEqual(deletes, ['z-auto']);
+  assert.deepEqual(await dom(c, 'window.__confirms'), ['¿Borrar «Directo automático»?']);
+  assert.equal(await dom(c, crumb), 'Registro · 13 directos');
+  assert.equal(await dom(c, `${titles}.length`), 13);
+  assert.deepEqual(await dom(c, pressed), ['Directo automático']);
+  const files = await readdir(sessionsDir(f));
+  assert.deepEqual(files.filter(name => !name.endsWith('.meta.json')).sort(), archives.map(a => `${a.id}.json`).sort());
+  await access(path.join(f.dataDir, 'session-current.json'));
 });

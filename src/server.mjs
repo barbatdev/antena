@@ -1099,7 +1099,9 @@ export async function createApp({ dataDir, mediaDir = process.env.ANTENA_MEDIA |
   // del dispatcher son coincidencia exacta, así que reunir aquí las rutas de sesión y
   // cronología (antes separadas por los bloques de Meld y conexiones) no cambia ninguna
   // resolución; el orden relativo del resto se conserva.
-  registerSessionRoutes({ route, session, timelinePayload, addMarker, endSession });
+  // A deleted stream may have been the newest one: recompute the thanks cutoff from the archives that remain.
+  registerSessionRoutes({ route, session, timelinePayload, addMarker, endSession,
+    afterDelete: () => refreshLastStream().then(() => engine.pushWidgets()) });
   registerMetricsRoutes({ route, session });
 
   // Meld

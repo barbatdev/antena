@@ -997,6 +997,31 @@ export class Session extends EventEmitter {
     this.transitionChain = run.then(() => {}, () => {});
     return run;
   }
+  /** Deletes one archived stream: its archive and its .meta.json cache; never media/ or the «Últimos»
+   *  history. Runs on the transition queue like rename, so it never races a cutover, retention or import.
+   *  Refuses with nothing touched: an unsafe id (400), an unknown archive (404), the current stream or one
+   *  still being archived (409) and an archive the push export has not made durable yet (409). */
+  deleteArchived(id) {
+    const fail = (status, message) => Object.assign(new Error(message), { status });
+    const run = this.transitionChain.then(async () => {
+      if (typeof id !== 'string' || !SAFE_ROOT_ID.test(id)) throw fail(400, 'Id de directo no válido.');
+      if (id === this.data.id) throw fail(409, 'El directo actual no se puede borrar.');
+      if (this.pendingArchive?.data.id === id) throw fail(409, 'Ese directo aún se está archivando; vuelve a intentarlo en unos segundos.');
+      if (!(await this.hasArchive(id))) throw fail(404, 'No existe ese directo');
+      // Same rule as _applyRetention: an observer that fails, or is not ready yet, means «keep it».
+      let preserve = true;
+      try { preserve = this.preserveArchived(id); } catch { /* keep on uncertainty */ }
+      if (preserve) throw fail(409, 'Este directo tiene métricas pendientes de enviar o de comprobar; vuelve a intentarlo más tarde.');
+      const target = path.join(this.dir, id + '.json');
+      // The cache goes first: without it the stream is still listed from its archive, so a failure half-way
+      // leaves the stream whole; once the archive is gone the delete is done.
+      try { await this.io.unlink(this._metaFile(target)); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+      try { await this.io.unlink(target); } catch (err) { throw err.code === 'ENOENT' ? fail(404, 'No existe ese directo') : err; }
+      return { id };
+    });
+    this.transitionChain = run.then(() => {}, () => {});
+    return run;
+  }
   async get(id) {
     if (id && this.pendingArchive?.data.id === id) return this.getPending();
     if (!id || id === this.data.id) return this.data;

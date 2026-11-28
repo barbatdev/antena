@@ -2,7 +2,7 @@ import { ChatChart, ViewerChart, viewerGapReason } from '../../../lib/charts';
 import { enc } from '../../../lib/api';
 import { EmptyState, fmtTime, LazyInput } from '../../../lib/ui';
 import type { AlertType, Platform } from '../../../lib/types';
-import { dateTime, duration, formatCoverage, formatNumber, hasMetrics, platformNames, platforms, plural, type Past, type Summary } from './model';
+import { dateTime, deleteBlockReason, duration, formatCoverage, formatNumber, hasMetrics, platformNames, platforms, plural, type Past, type Summary } from './model';
 
 export type SummaryState = { id: string | null; data: Summary | null; loading: boolean; error: boolean };
 const Missing = () => <span aria-label="sin dato">—</span>;
@@ -51,7 +51,7 @@ export function SessionList({ past, filtered, query, onQuery, selected, onSelect
   </section>;
 }
 
-export function SessionDetail({ selected, session, summary, retry, types, onRename }: { selected: string | null; session?: Past; summary: SummaryState; retry: () => void; types: Record<string, AlertType>; onRename: (id: string, title: string) => void }) {
+export function SessionDetail({ selected, session, summary, retry, types, currentId, onRename, onDelete }: { selected: string | null; session?: Past; summary: SummaryState; retry: () => void; types: Record<string, AlertType>; currentId?: string | null; onRename: (id: string, title: string) => void; onDelete: (id: string) => void }) {
   const data = summary.id === selected ? summary.data : null;
   const loading = selected && (summary.id !== selected || summary.loading);
   const error = summary.id === selected && summary.error;
@@ -60,6 +60,7 @@ export function SessionDetail({ selected, session, summary, retry, types, onRena
   const validStart = !!data?.startedAt && Number.isFinite(Date.parse(data.startedAt));
   const viewerPresent = platforms.some(p => data?.viewers?.[p]);
   const chatPresent = platforms.some(p => data?.chatMetrics?.[p]);
+  const blocked = selected ? deleteBlockReason(session, currentId) : null;
   const gaps = platforms.flatMap(p => {
     const series = data?.viewers?.[p];
     return (series?.gaps || []).map((gap, i) => {
@@ -73,7 +74,10 @@ export function SessionDetail({ selected, session, summary, retry, types, onRena
         <h2 id="dx-detail-title" className="sr-only">{title}</h2>
         <LazyInput key={selected} className="title-input" value={data?.title ?? session?.title ?? ''} placeholder="Sin título" aria-label="Título del directo"
           disabled={!!session?.pending} title={session?.pending ? 'Se podrá renombrar cuando termine de archivarse' : undefined} onCommit={(v: string) => onRename(selected, v)} /><p>{dateTime(data?.startedAt || session?.startedAt)} · {duration(data?.startedAt || session?.startedAt, data?.endedAt || session?.endedAt)} · {plural(data ? events.length : (session?.events ?? 0), 'evento', 'eventos')}</p></div>
-        <a className="eg-btn eg-btn--secondary eg-btn--sm" href={`#/directos/${enc(selected)}/resumen`}>Resumen completo</a></div>
+        <a className="eg-btn eg-btn--secondary eg-btn--sm" href={`#/directos/${enc(selected)}/resumen`}>Resumen completo</a>
+        <button type="button" className="eg-btn eg-btn--ghost eg-btn--sm danger" disabled={!!blocked} title={blocked ?? undefined}
+          aria-describedby={blocked ? 'dx-delete-reason' : undefined} onClick={() => onDelete(selected)}>Borrar directo…</button>
+        {blocked ? <span id="dx-delete-reason" className="sr-only">{blocked}</span> : null}</div>
         {data && hasMetrics(data) ? <div className="dx-coverage">{platforms.map(p => <span key={p} className="dx-badge">{platformNames[p]} · espectadores <Coverage ratio={data.viewerMetrics?.[p]?.coverage?.ratio} /></span>)}</div> : null}
       </div>
       {loading ? <p className="dx-state" role="status">Cargando resumen…</p> : error ? <div className="dx-state" role="alert">No se pudo cargar el resumen de este directo. <button type="button" className="eg-btn eg-btn--secondary eg-btn--sm" onClick={retry}>Reintentar</button></div> : data ? <div className="dx-detail-body">

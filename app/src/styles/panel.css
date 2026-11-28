@@ -954,9 +954,13 @@ main:has(> .lv-savebar.is-open),.lv-slide:has(> .lv-savebar.is-open) .lv-sbody{p
 .lv-conn .lv-cname{white-space:normal;overflow:visible}
 
 /* Live-history explorer: the scroll belongs to the list, not the page. */
-.dx-explorer{display:grid;grid-template-columns:minmax(0,.78fr) minmax(0,1.35fr);gap:var(--space-4);align-items:stretch}
-.dx-explorer>.lv-panel+.lv-panel{margin-top:0}
-.dx-list{height:0;min-height:100%;min-width:0}
+.dx-explorer{--dx-edge:18px;display:grid;grid-template-columns:minmax(0,.78fr) minmax(0,1.35fr);gap:var(--space-4);align-items:start}
+.dx-main{min-width:0}
+/* The stream column ends --dx-edge above the window's bottom wherever the page is scrolled, whatever the detail's height, and
+   scrolls inside. It sticks --dx-edge from the top once the page header has left. --dx-y is the explorer's distance from the
+   window's top (published by Registro): the column is as much shorter than the window as the header still leaves above it.
+   Without it the column is simply as tall as the window. */
+.dx-list{position:sticky;top:var(--dx-edge);height:calc(100dvh - max(var(--dx-edge),var(--dx-y,0px)) - var(--dx-edge));min-height:320px;min-width:0}
 .dx-scroll{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain}
 .dx-scroll:focus-visible{outline:2px solid var(--color-focus-ring-inverse);outline-offset:-2px;box-shadow:none}
 .dx-intro{margin:0;padding:var(--space-3) var(--space-4);border-bottom:1px solid var(--color-border-default);color:var(--color-fg-secondary);font-size:var(--text-body-default)}
@@ -986,7 +990,7 @@ main:has(> .lv-savebar.is-open),.lv-slide:has(> .lv-savebar.is-open) .lv-sbody{p
 .dx-detail-head h2{display:block;margin:var(--space-1) 0;font:800 var(--text-display-stat-sm)/1 var(--font-display);overflow-wrap:anywhere}
 .dx-detail-head .title-input{display:block;margin:var(--space-1) 0 var(--space-1) -7px;width:100%;font:800 var(--text-display-stat-sm)/1 var(--font-display)}
 .dx-detail-head p{margin:0;color:var(--color-fg-secondary);font-size:var(--text-body-default)}
-.dx-detail-title>a{flex:none;white-space:normal}
+.dx-detail-title>a,.dx-detail-title>button{flex:none;white-space:normal}
 .dx-coverage{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-top:var(--space-3)}
 .dx-badge{padding:var(--space-1) var(--space-2);border-radius:var(--radius-sm);background:var(--color-surface-3);color:var(--color-fg-secondary);font-size:var(--text-meta)}
 .dx-state{padding:var(--space-4);margin:0;color:var(--color-fg-secondary)}
@@ -1014,10 +1018,16 @@ main:has(> .lv-savebar.is-open),.lv-slide:has(> .lv-savebar.is-open) .lv-sbody{p
 .dx-foot{margin:var(--space-4) 0 0;color:var(--color-fg-muted);font-size:var(--text-meta)}
 @media(max-width:959px){
   .dx-explorer{grid-template-columns:minmax(0,1fr)}
-  .dx-list{height:auto;min-height:0}
+  .dx-list{position:static;height:auto;min-height:0}
   .dx-scroll{max-height:60vh}
   .dx-lower{grid-template-columns:minmax(0,1fr)}
   .dx-stats th,.dx-stats td{white-space:normal}
+}
+/* Two columns: the page ends 18px (the explorer's --dx-edge) under the explorer, so a pinned column can end at the window's bottom at
+   the end of the page too. main is as tall as its content instead of stretched to the window: Registro's observer reads its height
+   to notice that something above the explorer (the offline banner, the header) moved it, and a stretched main would not shrink. */
+@media(min-width:960px){
+  main:has(>.dx-explorer){align-self:start;padding-bottom:18px}
 }
 @media(prefers-reduced-motion:reduce){.dx-explorer *{scroll-behavior:auto;animation:none;transition:none}}
 

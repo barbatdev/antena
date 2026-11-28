@@ -107,6 +107,7 @@
     "test/saved-themes.test.mjs",
     "test/scheduled-streams.test.mjs",
     "test/sd-origin.test.mjs",
+    "test/session-delete.test.mjs",
     "test/session-end.test.mjs",
     "test/session-rename.test.mjs",
     "test/session-retention.test.mjs",

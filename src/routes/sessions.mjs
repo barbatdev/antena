@@ -6,7 +6,8 @@
 // - El módulo exporta una única función registerSessionRoutes(ctx) que registra sus
 //   rutas llamando a route(method, pattern, fn) del ctx. Nada más sale por defecto.
 // - ctx recibe: instancias vivas de createApp (session) y closures internas de
-//   server.mjs (timelinePayload, addMarker). Los helpers puros (httpError) se
+//   server.mjs (timelinePayload, addMarker; afterDelete, opcional, refresca lo que
+//   depende de los directos archivados tras borrar uno). Los helpers puros (httpError) se
 //   importan de src/http-util.mjs; NOTE_KINDS viene de src/session.mjs. Las
 //   constantes solo de esta área viven aquí (límites de eventos).
 // - El orden de registro importa: server.mjs llama a register en el punto exacto
@@ -23,7 +24,7 @@ import { httpError } from '../http-util.mjs';
 const EVENTS_DEFAULT_LIMIT = 500;
 const EVENTS_MAX_LIMIT = 1000;
 
-export function registerSessionRoutes({ route, session, timelinePayload, addMarker, endSession }) {
+export function registerSessionRoutes({ route, session, timelinePayload, addMarker, endSession, afterDelete = async () => {} }) {
   // ---------- directo (sesión) ----------
   route('GET', '/api/session', async () => ({ ...publicSession(session.data), events: undefined, eventCount: session.data.events.length, totals: session.totals(), latest: session.latest(),
     ...(session.data.viewers !== undefined ? { viewerMetrics: viewerMetrics(session.data) } : {}) }));
@@ -44,6 +45,13 @@ export function registerSessionRoutes({ route, session, timelinePayload, addMark
   route('PUT', '/api/session', async ({ title }) => { session.data.title = String(title || ''); session.save(); return { ok: true }; });
   // Rename any stream by id: the live one or an archived one (archive + .meta.json cache).
   route('PUT', '/api/sessions/:id', async ({ id }, body) => ({ ok: true, ...(await session.rename(id, body?.title)) }));
+  // Delete one archived stream (archive + .meta.json cache); media and the «Últimos» history stay. The current stream,
+  // one still being archived and one whose metrics wait for the push export are refused (409) untouched.
+  route('DELETE', '/api/sessions/:id', async ({ id }) => {
+    const deleted = await session.deleteArchived(id);
+    try { await afterDelete(id); } catch { /* the files are already gone; refreshing what depends on them is best-effort */ }
+    return { ok: true, ...deleted };
+  });
   route('GET', '/api/sessions', async () => ({ current: { id: session.data.id, title: session.data.title, startedAt: session.data.startedAt, events: session.data.events.length,
     ...(session.data.endedAt !== undefined ? { endedAt: session.data.endedAt } : {}), ...(session.data.platforms !== undefined ? { platforms: session.data.platforms } : {}),
     ...(session.data.viewers !== undefined ? { viewerMetrics: viewerMetrics(session.data) } : {}),

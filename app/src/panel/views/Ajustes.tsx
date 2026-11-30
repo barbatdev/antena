@@ -25,6 +25,7 @@ export function Meld({ parts }: { parts: string[] }) {
   const obsUrl = useLive(s => s.config.obs?.url || 'ws://127.0.0.1:4455');
   const m = useLive(s => s.config.meld || {});
   const program = useLive(s => s.config.program || {});
+  const cursorLogger = useLive(s => s.status.cursorLogger);
   const ses = useLive(s => s.meld?.session || { scenes: [], tracks: [] });
   const [url, setUrl] = useState(m.url || '');
   const on = st.state === 'conectado';
@@ -33,20 +34,28 @@ export function Meld({ parts }: { parts: string[] }) {
   const current = ses.scenes.find(x => x.current) || ses.scenes[0];
   const scenes = groupMeldScenes(ses.scenes);
   const mic = ses.tracks.find(t => /mic/i.test(t.name));
-  const connection = obs ? <Sec title="Opciones del directo" id="h-con" tour="meld-connection">
-    <Switch checked={!!program.autoSession} onChange={x => live.patchConfig({ program: { autoSession: x } })}>Empezar un directo nuevo en el panel al empezar a emitir</Switch>
-    <Switch checked={!!program.recordOnStart} onChange={x => live.patchConfig({ program: { recordOnStart: x } })}>Grabar al empezar el directo</Switch>
-    <p className="hint">Solo al iniciar desde antena y cuando el programa de emisión confirme la emisión. Si ya estabas grabando, antena no toca esa grabación.</p>
-    <p className="hint">Configura la conexión de OBS en <a href="#/conexiones">Conexiones</a>.</p>
-  </Sec> : <Sec title="Conexión" id="h-con" tour="meld-connection">
-    <ol className="steps"><li>En Meld: <b>Ajustes › Avanzado › Allow remote connections</b>.</li><li>Pulsa <b>Conectar</b>. Se reconecta solo si cierras Meld.</li></ol>
-    <div className="row2"><label>Dirección <input value={url} onChange={e => setUrl(e.target.value)} className="mono" /></label>
-      <Switch checked={!!program.autoSession} onChange={x => live.patchConfig({ program: { autoSession: x } })}>Empezar un directo nuevo en el panel al empezar a emitir</Switch></div>
-    <Switch checked={!!program.recordOnStart} onChange={x => live.patchConfig({ program: { recordOnStart: x } })}>Grabar al empezar el directo</Switch>
-    <p className="hint">Solo al iniciar desde antena y cuando Meld confirme la emisión. Si ya estabas grabando, antena no toca esa grabación.</p>
-    {st.error && <ul className="errors"><li>{st.error}</li></ul>}
-    <div className="row tight"><button className="eg-btn eg-btn--primary eg-btn--sm" onClick={guard(async () => { await saveAll(); await post('/api/meld/connect', { url: url.trim() }); }, 'Conectando con Meld…')}>{on ? 'Guardar y reconectar' : 'Guardar y conectar'}</button><button className="eg-btn eg-btn--ghost eg-btn--sm" onClick={guard(() => post('/api/meld/disconnect'))}>Desconectar</button></div>
-  </Sec>;
+  const connection = <>
+    {!obs && <Sec title="Conexión" id="h-con" tour="meld-connection">
+      <ol className="steps"><li>En Meld: <b>Ajustes › Avanzado › Allow remote connections</b>.</li><li>Pulsa <b>Conectar</b>. Se reconecta solo si cierras Meld.</li></ol>
+      <label>Dirección <input value={url} onChange={e => setUrl(e.target.value)} className="mono" /></label>
+      {st.error && <ul className="errors"><li>{st.error}</li></ul>}
+      <div className="row tight"><button className="eg-btn eg-btn--primary eg-btn--sm" onClick={guard(async () => { await saveAll(); await post('/api/meld/connect', { url: url.trim() }); }, 'Conectando con Meld…')}>{on ? 'Guardar y reconectar' : 'Guardar y conectar'}</button><button className="eg-btn eg-btn--ghost eg-btn--sm" onClick={guard(() => post('/api/meld/disconnect'))}>Desconectar</button></div>
+    </Sec>}
+    <Sec title="Opciones del directo" id={obs ? 'h-con' : 'h-live-options'} tour={obs ? 'meld-connection' : undefined}>
+      <Switch checked={!!program.autoSession} onChange={x => live.patchConfig({ program: { autoSession: x } })}>Empezar un directo nuevo en el panel al empezar a emitir</Switch>
+      <Switch checked={!!program.recordOnStart} onChange={x => live.patchConfig({ program: { recordOnStart: x } })}>Grabar al empezar el directo</Switch>
+      <p className="hint">Solo al iniciar desde antena y cuando {obs ? 'el programa de emisión' : 'Meld'} confirme la emisión. Si ya estabas grabando, antena no toca esa grabación.</p>
+      <Switch checked={!!program.cursorLogger?.enabled} onChange={enabled => live.patchConfig({ program: { cursorLogger: { enabled } } })}>Registrar el cursor durante el directo</Switch>
+      <label>Carpeta del registro (opcional)
+        <input value={program.cursorLogger?.folder || ''} placeholder={'%USERPROFILE%\\Videos\\cursor'} className="mono" spellCheck={false}
+          onChange={e => live.patchConfig({ program: { cursorLogger: { folder: e.target.value } } })} />
+      </label>
+      <p className="hint">Solo en Windows. Montaje usa este registro para los zooms.</p>
+      {cursorLogger && (program.cursorLogger?.enabled || cursorLogger.file) &&
+        <p className="hint" role="status">Registrador: {cursorLogger.state}{cursorLogger.file && <> · <code>{cursorLogger.file}</code></>}</p>}
+      {obs && <p className="hint">Configura la conexión de OBS en <a href="#/conexiones">Conexiones</a>.</p>}
+    </Sec>
+  </>;
   return <>
     <PageHead tour="meld-head" crumb="Producción" title="Programa de emisión" desc={obs ? 'Controla las escenas, el audio y la grabación del programa de emisión.' : 'Cambia de escena, muestra capas y lanza efectos desde las alertas, el panel, los atajos o el MCP.'}
       tabs={[{ id: 'escenas', label: 'Escenas', count: scenes.length }, { id: 'capas', label: 'Capas' }, { id: 'audio', label: 'Audio', count: ses.tracks.length }, { id: 'conexion', label: 'Conexión', warn: !on }]} tab={on ? tab : 'conexion'} onTab={setTab}

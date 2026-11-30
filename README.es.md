@@ -218,6 +218,8 @@ Desde ahí ves las escenas, capas y pistas, cambias de escena con un clic, muest
 
 La API pública de Meld informa del estado de grabación, pero no de su identidad: no permite atribuir perfectamente un inicio simultáneo indistinguible desde otro lugar. Una desconexión, un estado desconocido, una parada externa observada u otra orden de emisión o grabación anulan la propiedad de antena; comprueba Meld antes de cambiar una grabación manualmente. Los ajustes compartidos son `program.autoSession` (por defecto `true`) y `program.recordOnStart` (por defecto `false`); los nombres antiguos `meld.autoSession` y `meld.recordOnStart` se siguen aceptando al guardar o importar la configuración. `status.meld.recordingKnown` y `status.meld.recordingWarning` llegan por estado, snapshot y SSE del panel.
 
+En Windows, **Registrar el cursor durante el directo** (en Opciones del directo, desactivado de serie) guarda un JSONL local para los zooms de Montaje y pone una marca al confirmarse la grabación. Consulta [Registro de cursor para Montaje](docs/cursor-logger.md) para elegir la carpeta y comprobar el archivo.
+
 En cada alerta, variación o comando, **Acciones al salir** se ejecuta justo cuando la alerta aparece en pantalla:
 
 | Acción | Qué hace |

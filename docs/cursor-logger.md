@@ -1,0 +1,25 @@
+# Registro de cursor para Montaje
+
+En Windows, en **Ajustes › Meld Studio (Programa de emisión) › Conexión › Opciones del directo**, activa **Registrar el cursor durante el directo** y guarda. Viene desactivado. Requiere el PowerShell 5.1 que incluye Windows; no instala nada.
+
+Al confirmar la emisión, Antena inicia el registrador oculto. Cuando confirma la primera grabación (o si ya estaba grabando al arrancar el registrador), pone una marca automática para sincronizar con la toma de pantalla. No es una garantía de que coincida con el primer fotograma. Al terminar el directo, desactivar el ajuste o cerrar Antena, el registrador intenta cerrar el archivo con un evento `fin`. El estado y la ruta aparecen en Opciones del directo; si el registrador falla, el directo continúa.
+
+## Archivo y privacidad
+
+La carpeta predeterminada es `%USERPROFILE%\Videos\cursor`. Para usar otra, introduce una ruta absoluta local de Windows, por ejemplo `D:\Grabaciones\cursor`. El nombre es `cursor-AAAA-MM-DD_HH-mm-ss.jsonl` (hora local). El registrador no sobrescribe archivos existentes.
+
+El JSONL v1 de Montaje contiene una cabecera con la geometría inicial de los monitores y del escritorio virtual. Registra posiciones en píxeles físicos, cuándo pulsas o sueltas los botones izquierdo, derecho y central, marcas y latidos. Cada evento tiene tiempo transcurrido y hora UTC en milisegundos. Evita cambiar la resolución, la disposición o la escala de los monitores durante la toma.
+
+**Privacidad:** no captura pantallas, audio ni texto, ni registra texto tecleado. Solo registra el instante de la combinación de marca (Ctrl+Alt+M) si la usas. El archivo queda en el equipo e incluye su nombre, los monitores y el movimiento y los clics del ratón. Comparte el archivo solo con quien vaya a editar el directo.
+
+## Comprobar en Montaje
+
+Haz una prueba corta: inicia el directo y la grabación, mueve el ratón y haz clic durante unos 30 s, y termina el directo. Ejecuta el comprobador con la ruta que mostró Antena:
+
+```sh
+montaje cursor comprobar "/mnt/c/Users/usuario/Videos/cursor/cursor-2026-12-02_19-00-00.jsonl"
+```
+
+Si usas el entorno virtual de Montaje, sustituye `montaje` por `.venv/bin/python -m montaje`. El comprobador no modifica el archivo. Revisa la resolución, que haya una `marca` de sincronización y que la parada normal tenga `fin=1`. Entrega el JSONL junto con las grabaciones e indica qué monitor corresponde a la toma de pantalla.
+
+El script incluido, `src/cursor-logger.ps1`, conserva `-Carpeta`, Ctrl+Alt+M para marcar y Ctrl+C para parar en una consola. Antena usa el modo `-Control`, que emite una línea JSON de disponibilidad con la ruta, acepta `marca` y `fin` por la entrada estándar y también cierra el archivo al recibir EOF.

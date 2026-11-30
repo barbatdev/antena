@@ -64,7 +64,7 @@ test('meld-only config migrates generic settings while OBS defaults are supplied
   const r = await f.call('GET', '/api/config');
   assert.equal(r.status, 200);
   assert.deepEqual(r.body.meld, { enabled: false, url: meld.url });
-  assert.deepEqual(r.body.program, { kind: 'meld', autoSession: false, recordOnStart: true });
+  assert.deepEqual(r.body.program, { kind: 'meld', autoSession: false, recordOnStart: true, cursorLogger: { enabled: false, folder: '' } });
   assert.deepEqual(r.body.obs, { url: 'ws://127.0.0.1:4455', passwordSet: false });
   const saved = JSON.parse(await readFile(f.file, 'utf8'));
   assert.deepEqual(saved.meld, r.body.meld); assert.deepEqual(saved.program, r.body.program);
@@ -121,7 +121,7 @@ test('OBS URLs accept ws/wss and bad URLs or kinds leave config and counters unc
 test('replacing a new config section keeps its required defaults', async t => {
   const f = await fixture(t);
   assert.deepEqual(await f.call('POST', '/api/config/set', { path: 'program', value: {} }),
-    { status: 200, body: { path: 'program', value: { kind: 'meld', autoSession: true, recordOnStart: false } } });
+    { status: 200, body: { path: 'program', value: { kind: 'meld', autoSession: true, recordOnStart: false, cursorLogger: { enabled: false, folder: '' } } } });
   assert.deepEqual(await f.call('POST', '/api/config/set', { path: 'obs', value: {} }),
     { status: 200, body: { path: 'obs', value: { url: 'ws://127.0.0.1:4455', passwordSet: false } } });
 });

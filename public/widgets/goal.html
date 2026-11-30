@@ -14,15 +14,12 @@
 .nums small{font-size:.55em;color:var(--muted);letter-spacing:.06em}
 .bar{position:relative;height:48px;border-radius:999px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);overflow:hidden}
 .bar + .bar{margin-top:12px}
-/* #364: only transform, translate and opacity animate. The fill is a full-width pill that slides in by --p (progress 0..1,
-   set per bar by the script), so its round tip and glow are never stretched the way a scaleX would. The gradient is sized to the visible part
-   and the stripes slide the other way to stay anchored to the bar. While empty the pill sits 40px further left, so its
-   glow does not leak onto the track. */
-.fill{position:absolute;inset:0;border-radius:inherit;overflow:hidden;
-  transform:translateX(calc((var(--p,0) - 1) * 100% - (1 - min(1,var(--p,0) * 1000)) * 40px));transition:transform 1.1s cubic-bezier(.2,1,.3,1);
-  background:linear-gradient(90deg,var(--red-dark),var(--red) 70%,var(--red-2)) right/calc(var(--p,0) * 100%) 100% no-repeat var(--red-dark);box-shadow:0 0 18px var(--red),inset 0 1px 0 rgba(255,255,255,.35)}
-.fill::after{content:"";position:absolute;inset:0 0 0 -56px;background:repeating-linear-gradient(115deg,rgba(255,255,255,.14) 0 12px,transparent 12px 26px);
-  translate:calc((1 - var(--p,0)) * (100% - 56px)) 0;transition:translate 1.1s cubic-bezier(.2,1,.3,1);animation:move 1.6s linear infinite}
+/* Custom goal CSS positions and decorates the fill based on its inline width.
+   Only value changes transition width; the continuous stripes still use transform.
+   The 56px overhang covers the clipped stock fill throughout the stripe translation. */
+.fill{position:absolute;inset:0 auto 0 0;width:0;border-radius:inherit;overflow:hidden;transition:width 1.1s cubic-bezier(.2,1,.3,1);
+  background:linear-gradient(90deg,var(--red-dark),var(--red) 70%,var(--red-2));box-shadow:0 0 18px var(--red),inset 0 1px 0 rgba(255,255,255,.35)}
+.fill::after{content:"";position:absolute;inset:0 0 0 -56px;background:repeating-linear-gradient(115deg,rgba(255,255,255,.14) 0 12px,transparent 12px 26px);animation:move 1.6s linear infinite}
 @keyframes move{to{transform:translateX(56px)}}
 .bar{display:flex;align-items:center;gap:12px;padding:0 14px}
 .bar .pf-ico{position:relative;width:24px;height:24px;flex:none}
@@ -50,7 +47,7 @@ const LABELS = { follows: 'Seguidores', subs: 'Suscripciones', bits: 'Bits', rai
 // su propio progreso con su métrica y su meta; showMetric oculta la etiqueta «qué cuenta».
 // Logos de plataforma: SVG por DOM con las rutas fijas de /platform-icons.js, nunca marcado configurable.
 // O1.6: las barras se actualizan en su sitio por id (solo se crean las nuevas y se quitan las que
-// faltan) para que la transición de .fill anime la subida de cada barra por separado.
+// faltan) para que la transición de anchura de .fill anime la subida de cada barra por separado.
 // O1.1: cada barra lleva pf-<plataforma>, así el color de cada plataforma de Apariencia la pinta.
 function barRow(b) {
   const row = document.createElement('div');
@@ -68,13 +65,15 @@ function updateRow(row, b, g) {
   const value = DEMO ? Math.round(target * 0.7) : (b.value === null ? null : (b.value ?? 0));
   const shown = value === null ? '—' : fmt(value);
   const pct = Math.max(0, Math.min(100, target ? (value ?? 0) / target * 100 : 0));
+  const fill = row.querySelector('.fill');
   if (row.dataset.platform !== b.platform) {
     row.dataset.platform = b.platform;
     row.className = 'bar pf-' + b.platform;
     row.querySelector('.pf-ico')?.remove();
-    const ico = platformSvg(b.platform); if (ico) row.querySelector('.fill').after(ico);
+    const ico = platformSvg(b.platform); if (ico) fill.after(ico);
   }
-  row.querySelector('.fill').style.setProperty('--p', +(pct / 100).toFixed(4));
+  fill.style.width = pct + '%';
+  fill.style.setProperty('--p', +(pct / 100).toFixed(4));
   let metric = row.querySelector('.metric');
   if (g.showMetric !== false) {
     if (!metric) { metric = document.createElement('span'); metric.className = 'metric'; row.querySelector('.pct').before(metric); }

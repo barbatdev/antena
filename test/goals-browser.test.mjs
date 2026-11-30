@@ -2,6 +2,7 @@
 // dos barras con metas diferentes, progreso real, visibilidad de caja y barra,
 // showMetric, crear/editar/ocultar/borrar y add/set. Capturas temporales por ejecución.
 import { test } from 'node:test';
+import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -31,6 +32,19 @@ async function start(t) {
 }
 
 const dom = (chrome, expr) => evaluateChrome(chrome.cdp, expr, { timeoutMs: 12000 });
+
+// Percentage width is relative to the inside of the track's borders, including in custom themes.
+const goalFillGeometry = `track => {
+  const t = track.getBoundingClientRect(), f = track.querySelector('.fill').getBoundingClientRect();
+  const style = track.ownerDocument.defaultView.getComputedStyle(track);
+  const left = t.left + parseFloat(style.borderLeftWidth), right = t.right - parseFloat(style.borderRightWidth);
+  return { left, top: f.top, edge: f.right, fillLeft: f.left - left, fillWidth: f.width, trackWidth: right - left,
+    visible: Math.max(0, Math.min(f.right, right) - Math.max(f.left, left)) };
+}`;
+const goalFillPercents = `Array.from(document.querySelectorAll('#bars .bar'), track => {
+  const { visible, trackWidth } = (${goalFillGeometry})(track);
+  return Math.round(100 * visible / trackWidth);
+})`;
 
 async function shot(chrome, name) {
   await mkdir(SHOTS, { recursive: true });
@@ -67,8 +81,7 @@ test('overlay goal.html: caja con dos barras, progreso, visibilidad de caja/barr
     chrome = await openChromePage(bin, `${base}/widget/goal?id=mixta&debug`);
     await waitDom(chrome.cdp, `document.querySelectorAll('#bars .bar').length === 2`, { timeoutMs: 12000 });
     // progreso real: 4/10 = 40 % y 4/5 = 80 % — metas diferentes, anchos diferentes
-    const widths = await dom(chrome, `Array.from(document.querySelectorAll('#bars .fill')).map(f => Math.round(parseFloat(f.style.getPropertyValue("--p")) * 100))`);
-    assert2(widths, [40, 80]);
+    assert2(await dom(chrome, goalFillPercents), [40, 80]);
     // #129: logos legibles y valores reales, no porcentajes ni valores recortados.
     assert2(await dom(chrome, `Array.from(document.querySelectorAll('#bars .pct')).map(e => e.textContent)`), ['4/10', '4/5']);
     assert2(await dom(chrome, `Array.from(document.querySelectorAll('#bars svg')).map(e => e.getAttribute('aria-label'))`), ['Twitch', 'YouTube']);
@@ -189,7 +202,7 @@ test('#129: Directo agrupa cajas y respeta visibilidad; overlay conserva cero, n
     await chrome.cdp.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 900, deviceScaleFactor: 1, mobile: false });
     await waitDom(chrome.cdp, `document.querySelectorAll('#bars .bar').length === 2`);
     assert2(await dom(chrome, `Array.from(document.querySelectorAll('.pct')).map(e => e.textContent)`), ['-2/20', '7/5']);
-    assert2(await dom(chrome, `Array.from(document.querySelectorAll('.fill')).map(e => e.style.getPropertyValue("--p"))`), ["0", "1"]);
+    assert2(await dom(chrome, goalFillPercents), [0, 100]);
     assert2(await dom(chrome, `document.querySelector('.goal').getBoundingClientRect().right <= innerWidth && document.querySelector('.goal').getBoundingClientRect().bottom <= innerHeight`), true);
     await shot(chrome, '129-overlay-estrecho-negativo-superado.png');
     await set('tw', 0);
@@ -214,6 +227,253 @@ test('#129: Directo agrupa cajas y respeta visibilidad; overlay conserva cero, n
     await waitDom(chrome.cdp, `document.querySelectorAll('.goals .goal-bar').length === 1`);
     await putBox(app, { visible: false });
     await waitDom(chrome.cdp, `document.querySelectorAll('.goals .goal').length === 0`);
+  } finally { await closeAll(() => chrome && closeChrome(chrome), close); }
+});
+
+// Self-contained copy of design/overlay-navidad/theme-css/widgets/goal-principal.css.
+const NAVIDAD_CSS = String.raw`
+/* Navidad · Postal escarchada — goal «principal».
+   Same layout, sizes and behaviour as «normal»; only colours, surfaces, glows and markers change:
+   paper card with a white edge, pine progress with a small fir tree at the head, gold star marker. */
+.root{
+padding:0px 20px;
+display:flex;
+align-items:flex-start;
+justify-content:flex-start;
+}
+.goal,
+.goal.eg-card,
+.goal.done {
+  padding:0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  animation: none;
+}
+.goal {
+  width: min(600px, 100%);
+}
+.goal::before,
+.goal::after {
+  display: none;
+}
+
+/* Card per goal: header (logo · star · metric · count)
+   + thin progress line. Horizontal inset uses transparent
+   borders so the fill's % width maps onto the track. */
+.bar {
+  height: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 0 24px;
+  border: 0 solid transparent;
+  border-width: 0 14px;
+  border-radius: 14px;
+  overflow: visible;
+  background:
+    url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-12 -12 24 24' width='64' height='64'%3E%3Cg stroke='%2310233B' stroke-opacity='.07' stroke-width='1.2' fill='none' stroke-linecap='round'%3E%3Cpath d='M0-10V10M-8.7-5 8.7 5M-8.7 5 8.7-5'/%3E%3C/g%3E%3C/svg%3E") 0 0 / 64px 64px border-box,
+    radial-gradient(circle at 20% 30%, rgba(255, 255, 255, .9) 0 1px, transparent 1.5px) 0 0 / 22px 22px border-box,
+    linear-gradient(180deg, #fff, rgba(244, 249, 255, .94)) border-box;
+  box-shadow:
+    0 0 0 2px #fff,
+    0 6px 24px rgba(0, 30, 70, .35),
+    0 0 30px rgba(220, 240, 255, .45);
+}
+.bar + .bar {
+  margin-top: 14px;
+}
+
+/* Logos at their own proportions */
+.bar .pf-ico {
+  flex: none;
+}
+.pf-twitch .pf-ico {
+  width: 16px;
+  height: 18px;
+}
+.pf-youtube .pf-ico {
+  width: 21px;
+  height: 15px;
+}
+
+/* Metric name: gold star + muted ink */
+.metric {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow: visible;
+  font: 800 15px/1 var(--f-cond);
+  letter-spacing: .08em;
+  text-shadow: none;
+}
+.metric::before {
+  content: "";
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin: -2.5px;   /* keeps the 7px footprint of the old diamond */
+  background: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-10 -10 20 20'%3E%3Cpath d='M0-9 2.6-2.8 9-2.8 3.9 1.2 5.8 8 0 3.9-5.8 8-3.9 1.2-9-2.8-2.6-2.8z' fill='%23F4B731' stroke='%23C48A0A' stroke-width='.9' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  transform: none;
+  box-shadow: none;
+}
+.pf-twitch .metric {
+  color: #4E6580;
+}
+.pf-youtube .metric {
+  color: #4E6580;
+}
+
+/* Count */
+.pct {
+  font: 800 15px/1 var(--f-cond);
+  letter-spacing: .06em;
+  color: #10233B;
+  text-shadow: none;
+}
+
+/* Track */
+.bar::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 11px;
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(16, 35, 59, .10);
+}
+
+/* Fill: thin pine line (both platforms) with a small fir tree as its head */
+.fill {
+  inset: auto auto 11px 0;
+  height: 6px;
+  border-radius: 3px;
+  z-index: 1;
+  overflow: visible;
+  background: linear-gradient(90deg, #174A35, #2E7D5B);
+  box-shadow: none;
+}
+.fill::before {
+  content: "";
+  position: absolute;
+  right: -8px;
+  top: -14px;
+  width: 16px;
+  height: 21px;
+  background: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 52'%3E%3Cpath d='M20 2 7 20h7L4 33h9L2 46h36L27 33h9L26 20h7z' fill='%231F5E43'/%3E%3Crect x='17' y='46' width='6' height='6' fill='%236B3F1F'/%3E%3C/svg%3E") center / contain no-repeat;
+  filter: drop-shadow(0 1px 0 rgba(255, 255, 255, .9));
+}
+
+/* Frost sheen (same as the alert card sweep) */
+.fill::after {
+  border-radius: inherit;
+  background: linear-gradient(105deg,
+    transparent 35%,
+    rgba(255, 255, 255, .28) 48%,
+    rgba(255, 255, 255, .08) 52%,
+    transparent 65%);
+  background-size: 260% 100%;
+  background-position: 120% 0;
+  animation: mirror 4s ease-out infinite;
+}
+@keyframes mirror {
+  0% { background-position: 120% 0; }
+  32%, 100% { background-position: -60% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fill::after { animation: none; }
+}
+
+body.slot .root { padding: 0; display: block; }
+body.slot .goal { width: 100%; height: 52px; padding: 0; background: none; border: 0; box-shadow: none; }
+body.slot .head { display: none; }
+body.slot #bars { display: flex; flex-direction: row; gap: 20px; width: 100%; height: 52px; align-items: flex-end; padding: 0 0 9px; box-sizing: border-box; }
+body.slot .bar { position: relative; flex: 1 1 0; min-width: 0; overflow: visible; height: 10px; margin: 0 0 0 32px; padding: 0; border: 0; border-radius: 9999px; background: rgba(16, 35, 59, .10); }
+body.slot .bar + .bar { margin-top: 0; }
+body.slot .bar { box-shadow: none; }
+body.slot .bar::before { display: none; }
+body.slot .fill { inset: 0 auto 0 0; height: auto; border-radius: inherit; }
+body.slot .fill::before { top: -10px; right: -4px; width: 14px; height: 18px; }
+body.slot .metric::before { display: none; }
+body.slot .bar .metric { color: #4E6580; }
+body.slot .bar .pf-ico { position: absolute; left: -32px; top: -14px; width: 22px; height: 22px; }
+body.slot .metric { position: absolute; left: 0; top: -21px; max-width: calc(100% - 64px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 700 11px/1 var(--f-cond); letter-spacing: .1em; color: #4E6580; text-shadow: none; }
+body.slot .bar .pct { position: absolute; right: 0; top: -24px; margin: 0; font: 800 17px/1 var(--f-cond); color: #10233B; text-shadow: none; }
+body.slot .fill::after { background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .55), transparent); background-size: 40% 100%; background-repeat: no-repeat; animation: shimmer 2.6s cubic-bezier(.2, .8, .2, 1) infinite; }
+@keyframes shimmer { from { background-position: -60% 0; } to { background-position: 160% 0; } }
+body.slot .goal.done { animation: none; }
+@media (prefers-reduced-motion: reduce) { body.slot .fill::after { animation: none; } }
+`;
+
+test('overlay goal.html: Navidad fill and fir tree follow live values standalone and in a slot', { timeout: 90000 }, async t => {
+  const ctx = await start(t);
+  if (!ctx) return;
+  const { bin, base, close } = ctx;
+  let chrome;
+  try {
+    const call = async (method, url, body) => {
+      const res = await fetch(base + url, {
+        method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      const result = await res.json();
+      assert.equal(res.status, 200, `${method} ${url}: ${result.error || ''}`);
+      return result;
+    };
+    const post = (url, body) => call('POST', url, body);
+    const { goal } = await call('PUT', '/api/goals/principal', {
+      title: 'Navidad', metric: 'bits', target: 10, css: NAVIDAD_CSS,
+    });
+    const { overlay } = await post('/api/custom-overlays', { name: 'Navidad', js: `
+      antena.slots.place({ goal: { widget: 'goal', params: { id: 'principal' }, rect: [30, 40, 560, 200], enter: 'none' } });
+    ` });
+    const defects = [];
+    for (const [mode, url, doc, headOffset] of [
+      ['standalone', '/widget/goal?id=principal', 'document', 0],
+      ['slot', `/custom/${overlay.id}`, `document.querySelector('iframe.widget-slot')?.contentDocument`, -3],
+    ]) {
+      await post('/api/goals/principal/set', { value: 0 });
+      chrome = await openChromePage(bin, base + url);
+      const fill = `(${doc})?.querySelector('#bars .fill')`;
+      const valueText = `(${doc})?.querySelector('#bars .pct')?.textContent`;
+      await waitDom(chrome.cdp, `${valueText} === '0/10'`, { timeoutMs: 12000 });
+      assert.equal(await dom(chrome, `(${doc}).body.classList.contains('slot')`), mode === 'slot');
+      await dom(chrome, `window.navidadFill = ${fill}; true`);
+      const samples = [];
+      for (const value of [0, 3, 7, 10]) {
+        if (value !== 0) {
+          const { value: updated } = await post(`/api/goals/principal/bars/${goal.bars[0].id}/set`, { value });
+          assert.equal(updated, value);
+        }
+        await waitDom(chrome.cdp, `${valueText} === '${value}/10'`, { timeoutMs: 12000 });
+        const sample = await dom(chrome, `(async () => {
+          const doc = (${doc}), view = doc.defaultView;
+          const fill = ${fill}, track = fill.parentElement;
+          // Wait for the progress transition, not the theme's infinite sheen.
+          await Promise.all(fill.getAnimations().filter(a => a instanceof view.CSSTransition).map(a => a.finished));
+          const g = (${goalFillGeometry})(track);
+          const tree = view.getComputedStyle(fill, '::before');
+          const expectedWidth = g.trackWidth * ${value} / 10;
+          const treeX = g.edge - parseFloat(tree.right) - parseFloat(tree.width) / 2 - g.left;
+          const treeY = g.top + parseFloat(tree.top) + 3;
+          return { ...g, expectedWidth, treeX, inlineWidth: fill.style.width,
+            sameFill: fill === window.navidadFill,
+            themed: view.getComputedStyle(track).overflow === 'visible' && tree.backgroundImage.includes('data:image/svg+xml'),
+            treeHit: doc.elementFromPoint(g.left + expectedWidth + (${headOffset}), treeY) === fill };
+        })()`);
+        assert.equal(sample.sameFill, true, `${mode}: a live update must not reload or replace the fill`);
+        assert.equal(sample.themed, true, `${mode}: the Navidad CSS is active`);
+        samples.push(`${sample.visible.toFixed(1)}/${sample.trackWidth.toFixed(1)}px, tree x=${sample.treeX.toFixed(1)}, inline width=${sample.inlineWidth || '(unset)'}`);
+        if (Math.abs(sample.visible - sample.expectedWidth) > 2 ||
+            Math.abs(sample.fillWidth - sample.expectedWidth) > 2 || Math.abs(sample.fillLeft) > 2 ||
+            Math.abs(sample.treeX - (sample.expectedWidth + headOffset)) > 2 || !sample.treeHit) {
+          defects.push(`${mode} ${value}/10: expected fill ${sample.expectedWidth.toFixed(1)}px, saw ${samples.at(-1)}`);
+        }
+      }
+      t.diagnostic(`${mode}, 0/10 → 3/10 → 7/10 → 10/10: ${samples.join('; ')}`);
+      await closeChrome(chrome); chrome = null;
+    }
+    assert.deepEqual(defects, [], 'Visible Navidad fill and fir-tree head must follow progress');
   } finally { await closeAll(() => chrome && closeChrome(chrome), close); }
 });
 

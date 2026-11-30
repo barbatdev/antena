@@ -2,11 +2,12 @@
 import { Fragment, memo, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { normalizeDock, visibleDockZones } from '../../../src/dock-layout.mjs';
 import { post, withKey } from '../lib/api';
+import { useCursorLoggerNotice } from '../lib/cursor-logger-status';
 import { IC } from '../lib/icons';
 import { live, useLive, useLiveVersion } from '../lib/live';
 import { countRender } from '../lib/render-count';
 import { groupMeldScenes } from '../lib/meld-scenes';
-import { ConnPill, cx, guard, Icon, mmss, PfIcon, toast, Toaster } from '../lib/ui';
+import { ConnPill, cx, guard, Icon, mmss, PfIcon, Status as StatusBadge, toast, Toaster } from '../lib/ui';
 import { DockQuestions } from './DockQuestions';
 import { DockTierlist } from './DockTierlist';
 import { DockGiveaway } from './DockGiveaway';
@@ -67,7 +68,10 @@ const Status = memo(function Status({ active, look }: { active?: SavedThemeSumma
     meldState: st.meld?.state,
     streamingKnown: st.meld?.streamingKnown === true,
     streaming: st.meld?.streaming === true,
+    recording: st.meld?.recording === true && st.meld.recordingKnown !== false,
     recordingWarning: st.meld?.recordingWarning,
+    cursorLoggerEnabled: config.program?.cursorLogger?.enabled === true,
+    cursorLoggerState: st.cursorLogger?.state,
     tracks: meld?.session?.tracks,
     micTrack: config.prompter?.micTrack,
     paused: st.pause?.paused,
@@ -80,6 +84,9 @@ const Status = memo(function Status({ active, look }: { active?: SavedThemeSumma
   const meldOn = s.meldState === 'conectado' && !s.offline;
   const known = meldOn && s.streamingKnown;
   const streaming = known && s.streaming;
+  const cursorLogger = useCursorLoggerNotice({
+    enabled: s.cursorLoggerEnabled, streaming, recording: s.recording, state: s.cursorLoggerState,
+  });
   const tracks = s.tracks || [];
   const want = (s.micTrack || '').toLowerCase();
   const mic = want ? tracks.find(t => t.name.toLowerCase() === want) : tracks.find(t => /mic/i.test(t.name));
@@ -87,6 +94,9 @@ const Status = memo(function Status({ active, look }: { active?: SavedThemeSumma
     <div className={cx('d-live', streaming && 'on')}><i />{streaming ? 'En directo' : known ? 'Sin emitir' : 'Sesión'}<ElapsedClock /></div>
     <div className="d-warns">
       {s.recordingWarning && <span className="d-warn soft" role="status">{s.recordingWarning}</span>}
+      {cursorLogger && (cursorLogger.tone === 'warn'
+        ? <span className="d-warn" role="status">{cursorLogger.text}</span>
+        : <StatusBadge>{cursorLogger.text}</StatusBadge>)}
       {mic?.muted && <span className="d-warn big">🎙 Micro silenciado</span>}
       {s.paused && <span className="d-warn">Alertas en pausa{s.held ? ` · ${s.held}` : ''}</span>}
       {!meldOn && !s.offline && <ConnPill platform="meld" state={s.meldState} />}

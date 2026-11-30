@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { get, post, put } from '../../lib/api';
 import { ViewerChart, type ViewerSeries } from '../../lib/charts';
+import { useCursorLoggerNotice } from '../../lib/cursor-logger-status';
 import { IC } from '../../lib/icons';
 import { live, useLive } from '../../lib/live';
 import { countRender } from '../../lib/render-count';
@@ -235,6 +236,23 @@ function ThanksPreview() {
   </div>;
 }
 
+function CursorLoggerStatus() {
+  const signals = useLive(({ status, config }) => {
+    const program = status.meld;
+    return {
+      enabled: config.program?.cursorLogger?.enabled === true,
+      streaming: !live.failed && program?.state === 'conectado' && program.streamingKnown === true && program.streaming === true,
+      recording: program?.recording === true && program.recordingKnown !== false,
+      state: status.cursorLogger?.state,
+    };
+  });
+  const notice = useCursorLoggerNotice(signals);
+  if (!notice) return null;
+  return notice.tone === 'warn'
+    ? <span role="status"><a className="eg-notice eg-notice--danger eg-notice--sm" href="#/cursor">{notice.text}</a></span>
+    : <span className="hint">{notice.text}</span>;
+}
+
 export function Directo() {
   countRender('panel/Directo');
   const { streaming, monitoring, metrics, types } = useLive(s => {
@@ -297,6 +315,7 @@ export function Directo() {
         {!open && (endRetryId !== ses.id || streaming) ? <button className="eg-btn eg-btn--secondary eg-btn--sm" onClick={startSession}>Empezar directo</button>
           : streaming ? <Status tone="success">{ses.meldAutoSession ? 'En directo · automático con el programa de emisión' : 'En directo · programa de emisión emitiendo'}</Status>
           : <button className="eg-btn eg-btn--secondary eg-btn--sm" onClick={endSession}>Terminar directo</button>}
+        <CursorLoggerStatus />
       </div></header>
     <Health session={ses} idleFrom={idleFrom} endSession={endSession} />
     <section className="dir-pulse" aria-labelledby="dir-pulse-title"><div className="dir-section-head"><h2 id="dir-pulse-title">Pulso del directo</h2><span className="hint">Desde el inicio · plataformas separadas · escala independiente</span></div>

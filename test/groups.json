@@ -17,6 +17,7 @@
     "test/config-snapshot-coalescing.test.mjs",
     "test/core.test.mjs",
     "test/credits-routes.test.mjs",
+    "test/cursor-logger-prewarm-probes.test.mjs",
     "test/cursor-logger-probes.test.mjs",
     "test/cursor-logger.test.mjs",
     "test/custom-overlay-settings-sdk.test.mjs",

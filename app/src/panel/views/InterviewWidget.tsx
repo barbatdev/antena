@@ -1,10 +1,11 @@
-// Entrevista › Capa (#277): help for the fullscreen interview widget.
-// The widget has no settings of its own: it shows the active, approved item of the active interview
-// (chosen from its detail, POST /api/interviews/select or MCP). This column explains
-// what appears on screen and how to try it.
+// Entrevista › Capa: controls, CSS and help for the fullscreen interview widget.
 import { InterviewPad } from '../../lib/InterviewControls';
+import { useLive } from '../../lib/live';
+import { patchWidgets } from '../../lib/patch';
+import { codeTab } from '../../lib/ui';
 
 export function InterviewSettings() {
+  const css = useLive(s => s.config.widgets.interview?.css ?? '');
   return <>
     <h3 className="hint mt">Controles en directo</h3>
     <InterviewPad cls={{ btn: 'eg-btn eg-btn--secondary eg-btn--sm', primary: 'eg-btn eg-btn--primary eg-btn--sm', muted: 'hint', row: 'row tight', note: 'hint', title: 'hint' }} />
@@ -15,6 +16,9 @@ export function InterviewSettings() {
       <li>En YouTube la tarjeta de la pregunta se retira a los 8 segundos para no tapar los controles del reproductor.</li>
       <li>El avance («3 / 12») no sale en pantalla: se ve en el panel, el dock y el prompter.</li>
     </ul>
+    <label>CSS personalizado<textarea className="code" spellCheck={false} value={css} onKeyDown={codeTab}
+      placeholder=".q { outline: 3px solid white; }" onChange={e => patchWidgets({ interview: { css: e.target.value } })} /></label>
+    <p className="css-help">Clases: <code>.root</code> <code>.q</code> <code>.q .text</code> <code>.post</code> <code>.src</code> <code>.scrim</code> <code>.full::after</code></p>
     <p className="hint mt">Parámetros: <code>?demo</code> (datos de ejemplo de todos los tipos) · <code>?demo&amp;item=3</code> (fija uno) · <code>?tuckMs=8000</code> (milisegundos que dura la tarjeta con YouTube).</p>
   </>;
 }

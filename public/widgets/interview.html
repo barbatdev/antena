@@ -66,7 +66,7 @@
   <div class="q eg-card" id="q"><div class="inner"><p class="kick">Pregunta</p><p class="text" id="text"></p></div></div>
 </div>
 <script type="module">
-import { connect, DEMO, qs } from '/widgets/widget.js';
+import { connect, DEMO, qs, setCss } from '/widgets/widget.js';
 const $ = id => document.getElementById(id);
 const FADE_MS = 400;
 const TUCK_MS = Number(qs.get('tuckMs')) || 8000;      // YouTube: how long the question card stays before tucking away
@@ -243,13 +243,20 @@ export const DEMO_ITEMS = [
   { id: 'd8', question: '¿Qué sentiste al escribir esto?', media: { type: 'post', author: 'Marta Ibáñez', text: LONG_POST, date: '2026-03-14T18:42:00Z', url: 'https://pluma.ejemplo.com/post/1' } },
 ];
 
+let customCss = '';
+function applyWidgets(state) {
+  const css = state.widgets?.interview?.css || '';
+  if (css === customCss) return;
+  customCss = css;
+  setCss(css);
+  refit();
+}
+connect(DEMO ? { widgets: applyWidgets } : { widgets: applyWidgets, interview: s => show(s?.item || null) });
+
 if (DEMO) {
-  connect({}); // incluso la muestra aislada necesita el marcador de tema
   // ?demo cycles the samples; ?demo&item=N pins sample N (1-based).
   const pin = Number(qs.get('item'));
   if (pin >= 1 && pin <= DEMO_ITEMS.length) show(DEMO_ITEMS[pin - 1]);
   else { let i = 0; const tick = () => show(DEMO_ITEMS[i++ % DEMO_ITEMS.length]); tick(); setInterval(tick, DEMO_MS); }
-} else {
-  connect({ interview: s => show(s?.item || null) });
 }
 </script></body></html>

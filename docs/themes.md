@@ -2,6 +2,8 @@
 
 Un tema es una copia completa de `theme`, `alerts`, `overlay`, `widgets`, la **configuración** de interactivos (preguntas, tier list y sorteo), `commands` y `timers`. Viajan también sus valores operativos: acciones, plataformas, mínimos, objetivos y mensajes, no solo colores o CSS. Los cambios corrientes editan el tema activo. El estado del directo (cola, preguntas, votos, participantes y contadores) no pertenece al tema.
 
+El CSS de **Entrevista › Capa** (`widgets.interview.css`) se guarda por tema y cambia al activarlo sin cambiar el ítem activo. Si falta, se usa CSS vacío.
+
 Las conexiones y secretos, las sesiones, Meld/OBS y su configuración, Discord, calendario, acceso, puerto, panel, dock, prompter y teleprompter son globales. El HTML, CSS y JavaScript propios y los permisos de los overlays son globales. Su CSS adicional por tema vive en `customOverlayCss`, un mapa `{ idOverlay: css }`: se copia al duplicar y se sustituye al activar. Una entrada ausente equivale a CSS vacío. Cambiar de tema no modifica escenas ni fuentes de navegador.
 
 ## Panel y dock

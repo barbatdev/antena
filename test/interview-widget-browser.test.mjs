@@ -41,7 +41,7 @@ async function start(t) {
   await mkdir(mediaDir, { recursive: true });
   await writeFile(path.join(mediaDir, 'retrato.svg'), SVG(900, 1200));
   await writeFile(path.join(mediaDir, 'paisaje.svg'), SVG(1600, 900));
-  const app = await createApp({ dataDir, mediaDir, log: () => {} });
+  const app = await createApp({ dataDir, mediaDir, push: {}, log: () => {} });
   await new Promise(r => app.server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${app.server.address().port}`;
   const api = async (method, url, body) => {
@@ -272,6 +272,45 @@ test('hidden without an approved active item; selecting through the API updates 
     await api('DELETE', '/api/interviews/cine');
     await waitDom(c, hidden, { timeoutMs: 15000 });
     assert.deepEqual(await run(c, `window.__errors`), []);
+  } finally { await closeAll(() => chrome && closeChrome(chrome), close); }
+});
+
+test('interview widget CSS saved through the widgets API applies and clears live, including in demo', { timeout: 120000 }, async t => {
+  const ctx = await start(t); if (!ctx) return;
+  const { bin, base, api, close } = ctx;
+  let chrome;
+  try {
+    assert.equal((await api('POST', '/api/interviews/import', PACK)).status, 200);
+    assert.equal((await api('POST', '/api/interviews/select', { id: 'cine', itemId: 'solo-corto' })).status, 200);
+    const save = async css => {
+      const saved = await api('PUT', '/api/widgets', { interview: { css } });
+      assert.equal(saved.status, 200);
+      assert.deepEqual(saved.body.widgets.interview, { css });
+      const state = await api('GET', '/api/widgets');
+      assert.equal(state.status, 200);
+      assert.deepEqual(state.body.widgets.interview, { css });
+    };
+    const outline = `(() => {
+      const s = getComputedStyle(document.querySelector('.q'));
+      return JSON.stringify([s.outlineWidth, s.outlineStyle, s.outlineColor]);
+    })()`;
+    const applied = JSON.stringify(['3px', 'solid', 'rgb(1, 2, 3)']);
+    chrome = await open(bin, `${base}/widget/interview`);
+    const c = chrome.cdp;
+    for (const search of ['', '?demo&item=1']) {
+      if (search) await c.send('Page.navigate', { url: `${base}/widget/interview${search}` });
+      await waitDom(c, `location.search === ${JSON.stringify(search)} && ${shown('¿Qué harías distinto?')}`, { timeoutMs: 15000 });
+      const timeOrigin = await run(c, 'performance.timeOrigin');
+      const initial = await run(c, outline);
+      assert.notEqual(initial, applied);
+      await save('.q{outline:3px solid rgb(1,2,3)}');
+      await waitDom(c, `${outline} === ${JSON.stringify(applied)}`, { timeoutMs: 5000 });
+      assert.equal(await run(c, 'performance.timeOrigin'), timeOrigin, 'applying CSS must not reload');
+      await save('');
+      await waitDom(c, `${outline} === ${JSON.stringify(initial)}`, { timeoutMs: 5000 });
+      assert.equal(await run(c, 'performance.timeOrigin'), timeOrigin, 'clearing CSS must not reload');
+      assert.deepEqual(await run(c, 'window.__errors'), []);
+    }
   } finally { await closeAll(() => chrome && closeChrome(chrome), close); }
 });
 

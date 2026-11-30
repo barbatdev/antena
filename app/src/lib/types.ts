@@ -199,6 +199,7 @@ export interface WidgetsConfig {
   thanks?: ThanksConfig;
   rotator?: RotatorConfig;
   socials?: SocialsConfig;
+  interview?: { css: string };
   [k: string]: unknown;
 }
 /** Estado que consumen los widgets (engine.widgetState()). */

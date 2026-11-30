@@ -225,12 +225,20 @@ export function Entrevista({ parts }: { parts: string[] }) {
       {listError && <p role="alert" className="hint err-inline">No se pudieron cargar las entrevistas: {listError} <button type="button" onClick={() => void refresh()}>Reintentar</button></p>}
       <Kpis items={[{ value: list.length, label: 'entrevistas' }, { value: list.reduce((n, iv) => n + iv.rounds, 0), label: 'rondas' }, { value: list.reduce((n, iv) => n + iv.items, 0), label: 'preguntas' }, { value: snapshot.activeItemId ? 1 : 0, label: 'en pantalla' }]} />
       <ListPanel title="Entrevistas" note="Pulsa una entrevista para editar sus preguntas." cols={[{ key: 'name', label: 'Entrevista' }, { key: 'state', label: 'Estado' }, { key: 'items', label: 'Preguntas' }]} rows={rows} empty="Todavía no hay entrevistas." />
-    </> : <WidgetLayout
+    </> : <InterviewLayer />}
+    {parts[1] && <InterviewEditor key={parts[1]} id={parts[1]} refresh={refresh} />}
+  </>;
+}
+
+function InterviewLayer() {
+  useManualSave();
+  return <>
+    <WidgetLayout
       source={<BrowserSource url={location.origin + '/widget/interview'} size="1920×1080" hint="Añade una fuente de navegador con el tamaño indicado. Solo se muestran preguntas aprobadas." />}
       preview={<Stage eyebrow="Vista previa" aside={<span>Datos de ejemplo</span>} src="/widget/interview?demo" />}>
       <Panel><InterviewSettings /></Panel>
-    </WidgetLayout>}
-    {parts[1] && <InterviewEditor key={parts[1]} id={parts[1]} refresh={refresh} />}
+    </WidgetLayout>
+    <SaveBar />
   </>;
 }
 

@@ -318,6 +318,7 @@ export const CONFIG_SCHEMA = {
     thanks: THANKS_FIELDS,
     rotator: ROTATOR_FIELDS,
     socials: SOCIALS_FIELDS,
+    interview: { css: str },
   },
 };
 

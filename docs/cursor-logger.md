@@ -6,7 +6,7 @@ Al confirmar la emisión, Antena inicia el registrador oculto. Cuando confirma l
 
 ## Archivo y privacidad
 
-La carpeta predeterminada es `%USERPROFILE%\Videos\cursor`. Para usar otra, introduce una ruta absoluta local de Windows, por ejemplo `D:\Grabaciones\cursor`. El nombre es `cursor-AAAA-MM-DD_HH-mm-ss.jsonl` (hora local). El registrador no sobrescribe archivos existentes.
+La carpeta predeterminada es `%USERPROFILE%\Videos\cursor`. Para usar otra, introduce una ruta absoluta local de Windows, por ejemplo `D:\Grabaciones\cursor`. **Con Montaje**, usa la carpeta acordada `E:\Videos\directos\_cursor` (en WSL, `/mnt/e/Videos/directos/_cursor/`): Antena la crea si no existe y, después del directo, la ingesta de Montaje mueve el archivo que cubre la grabación a la carpeta del directo como `cursor.jsonl`. El contrato del formato vive en Montaje (`docs/formato-registro-cursor.md`). El nombre es `cursor-AAAA-MM-DD_HH-mm-ss.jsonl` (hora local). El registrador no sobrescribe archivos existentes.
 
 El JSONL v1 de Montaje contiene una cabecera con la geometría inicial de los monitores y del escritorio virtual. Registra posiciones en píxeles físicos, cuándo pulsas o sueltas los botones izquierdo, derecho y central, marcas y latidos. Cada evento tiene tiempo transcurrido y hora UTC en milisegundos. Evita cambiar la resolución, la disposición o la escala de los monitores durante la toma.
 
@@ -17,7 +17,7 @@ El JSONL v1 de Montaje contiene una cabecera con la geometría inicial de los mo
 Haz una prueba corta: inicia el directo y la grabación, mueve el ratón y haz clic durante unos 30 s, y termina el directo. Ejecuta el comprobador con la ruta que mostró Antena:
 
 ```sh
-montaje cursor comprobar "/mnt/c/Users/usuario/Videos/cursor/cursor-2026-12-02_19-00-00.jsonl"
+montaje cursor comprobar "/mnt/e/Videos/directos/_cursor/cursor-2026-12-02_19-00-00.jsonl"
 ```
 
 Si usas el entorno virtual de Montaje, sustituye `montaje` por `.venv/bin/python -m montaje`. El comprobador no modifica el archivo. Revisa la resolución, que haya una `marca` de sincronización y que la parada normal tenga `fin=1`. Entrega el JSONL junto con las grabaciones e indica qué monitor corresponde a la toma de pantalla.

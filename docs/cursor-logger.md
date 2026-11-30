@@ -2,7 +2,9 @@
 
 En Windows, en **Ajustes › Meld Studio (Programa de emisión) › Conexión › Opciones del directo**, activa **Registrar el cursor durante el directo** y guarda. Viene desactivado. Requiere el PowerShell 5.1 que incluye Windows; no instala nada.
 
-Al confirmar la emisión, Antena inicia el registrador oculto. Cuando confirma la primera grabación (o si ya estaba grabando al arrancar el registrador), pone una marca automática para sincronizar con la toma de pantalla. No es una garantía de que coincida con el primer fotograma. Al terminar el directo, desactivar el ajuste o cerrar Antena, el registrador intenta cerrar el archivo con un evento `fin`. El estado y la ruta aparecen en Opciones del directo; si el registrador falla, el directo continúa.
+Con el ajuste activado, Antena deja un proceso oculto de PowerShell listo en segundo plano («en espera»). No crea archivos ni registra el cursor hasta que se confirma la emisión. Cuando se confirma la primera grabación, o si ya estaba grabando cuando el archivo está listo, Antena pone una marca automática para sincronizar con la toma de pantalla. No es una garantía de que coincida con el primer fotograma.
+
+Al terminar el directo, desactivar el ajuste o cerrar Antena, el registrador intenta cerrar el archivo abierto con un evento `fin`. Si Antena sigue abierta y el ajuste está activado, prepara otro proceso para el siguiente directo. Cambiar la carpeta sustituye el proceso en espera, sin mover el archivo de un directo en curso. El estado y la ruta del último archivo aparecen en Opciones del directo; si el registrador falla, el directo continúa.
 
 ## Archivo y privacidad
 
@@ -22,4 +24,4 @@ montaje cursor comprobar "/mnt/e/Videos/directos/_cursor/cursor-2026-12-02_19-00
 
 Si usas el entorno virtual de Montaje, sustituye `montaje` por `.venv/bin/python -m montaje`. El comprobador no modifica el archivo. Revisa la resolución, que haya una `marca` de sincronización y que la parada normal tenga `fin=1`. Entrega el JSONL junto con las grabaciones e indica qué monitor corresponde a la toma de pantalla.
 
-El script incluido, `src/cursor-logger.ps1`, conserva `-Carpeta`, Ctrl+Alt+M para marcar y Ctrl+C para parar en una consola. Antena usa el modo `-Control`, que emite una línea JSON de disponibilidad con la ruta, acepta `marca` y `fin` por la entrada estándar y también cierra el archivo al recibir EOF.
+El script incluido, `src/cursor-logger.ps1`, conserva `-Carpeta`, Ctrl+Alt+M para marcar y Ctrl+C para parar en una consola. En el modo `-Control` que usa Antena, el script emite `{"standby":true}` al quedar listo y espera `start` por la entrada estándar. Entonces crea el archivo y responde con `{"ready":true,"file":...}`. Durante la captura acepta `marca`; `fin` o EOF cierran el archivo y terminan el proceso. Si recibe `fin` o EOF en espera, termina sin crear el archivo.

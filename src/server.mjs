@@ -1638,6 +1638,8 @@ export async function createApp({ dataDir, mediaDir = process.env.ANTENA_MEDIA |
   };
 
   const app = { latestHistory, server, store, bus, twitch, youtube, chat, meld, program, session, engine, timers, interactive, viewers, channelTotals, followers, refreshFollowers, teleprompter, interviews, customOverlays, mediaDir, port: null, stopAdmission, closeHttp, isHttpClosing, closeUpgradedConnections, beginAckWindow, captureAckWindow, closeAckWindow, ackWindowPhase, waitIdle: whenIdle, beginLayerHideDrain, drainLayerHides, beginAutoSessionDrain, drainAutoSession, drainChatMetrics, settleChatMetrics, closeCursorLogger: cursorLogger.close };
+  // Warm from saved config on the first successful bind, not on relistens.
+  server.once('listening', () => observeCursorLogger(program.status));
   return app;
 }
 

@@ -92,11 +92,38 @@ public sealed class CursorRecorder
         return true;
     }
 
-    private void ReadControl()
+    private static void WriteControlLine(string line)
+    {
+        // Write UTF-8 to the redirected handle, not to a console code page.
+        using (StreamWriter output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false), 1024, true))
+        {
+            output.WriteLine(line);
+        }
+    }
+
+    public static StreamReader WaitForStart(string standbyLine)
+    {
+        StreamReader reader = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8);
+        WriteControlLine(standbyLine);
+        try
+        {
+            string line;
+            while ((line = reader.ReadLine()) != null && line != "fin")
+            {
+                // Hand the same reader to the capture loop: it may already have buffered fin or a mark.
+                if (line == "start") return reader;
+            }
+        }
+        catch (IOException) { } // A broken input pipe is equivalent to EOF.
+        reader.Dispose();
+        return null;
+    }
+
+    private void ReadControl(StreamReader reader)
     {
         try
         {
-            using (StreamReader reader = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8))
+            using (reader)
             {
                 string line;
                 while ((line = reader.ReadLine()) != null && line != "fin")
@@ -125,9 +152,9 @@ public sealed class CursorRecorder
         return ended;
     }
 
-    public void Run(string path, string header, string readyLine)
+    public void Run(string path, string header, string readyLine, StreamReader controlInput)
     {
-        bool control = !String.IsNullOrEmpty(readyLine);
+        bool control = controlInput != null;
         ConsoleHandler handler = OnConsoleControl;
         bool handlerRegistered = SetConsoleCtrlHandler(handler, true);
         if (!handlerRegistered && !control)
@@ -143,13 +170,8 @@ public sealed class CursorRecorder
                 {
                     if (control)
                     {
-                        // Write UTF-8 to the redirected handle, not to a console code page.
-                        using (StreamWriter output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)))
-                        {
-                            output.WriteLine(readyLine);
-                            output.Flush();
-                        }
-                        Thread input = new Thread(ReadControl);
+                        WriteControlLine(readyLine);
+                        Thread input = new Thread(() => ReadControl(controlInput));
                         input.IsBackground = true;
                         input.Start();
                     }
@@ -268,6 +290,14 @@ function ConvertTo-PixelBounds($Bounds) {
     [ordered]@{ x = $Bounds.X; y = $Bounds.Y; width = $Bounds.Width; height = $Bounds.Height }
 }
 
+$controlInput = $null
+if ($Control) {
+    # Initialize JSON serialization before the time-sensitive header and ready response.
+    $standbyLine = ConvertTo-Json -InputObject ([ordered]@{ standby = $true }) -Compress
+    $controlInput = [CursorRecorder]::WaitForStart($standbyLine)
+    if ($null -eq $controlInput) { return }
+}
+
 $monitors = @(
     foreach ($screen in [System.Windows.Forms.Screen]::AllScreens) {
         $monitor = ConvertTo-PixelBounds $screen.Bounds
@@ -277,13 +307,12 @@ $monitors = @(
     }
 )
 $virtualScreen = ConvertTo-PixelBounds ([System.Windows.Forms.SystemInformation]::VirtualScreen)
-$folder = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Carpeta)
-[IO.Directory]::CreateDirectory($folder) | Out-Null
-
 $recorder = [CursorRecorder]::new()
 $invariant = [Globalization.CultureInfo]::InvariantCulture
 $name = 'cursor-' + $recorder.StartUtc.ToLocalTime().ToString('yyyy-MM-dd_HH-mm-ss', $invariant) + '.jsonl'
+$folder = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Carpeta)
 $path = Join-Path $folder $name
+[IO.Directory]::CreateDirectory($folder) | Out-Null
 $header = [ordered]@{
     type = 'header'
     version = [CursorRecorder]::FormatVersion
@@ -295,4 +324,4 @@ $header = [ordered]@{
 $readyLine = if ($Control) {
     ConvertTo-Json -InputObject ([ordered]@{ ready = $true; file = $path }) -Compress
 } else { '' }
-$recorder.Run($path, (ConvertTo-Json -InputObject $header -Depth 5 -Compress), $readyLine)
+$recorder.Run($path, (ConvertTo-Json -InputObject $header -Depth 5 -Compress), $readyLine, $controlInput)

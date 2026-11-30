@@ -39,11 +39,12 @@ export function createCursorLogger({ platform = process.platform, systemRoot = p
   userProfile = process.env.USERPROFILE, spawn: spawner = spawn, onChange = () => {} } = {}) {
   const available = platform === 'win32';
   let snapshot = { state: available ? 'apagado' : 'no disponible en este sistema' };
-  let current = null, closed = false, eligible = false, attempted = false, recording = false, folder = '';
+  let current = null, closed = false, enabled = false, folder = '', lastFile;
+  let streaming = false, startAllowed = false, attempted = false, recording = false, standbyAttempts = 0;
 
-  function publish(state, file) {
-    if (state === snapshot.state && file === snapshot.file) return;
-    snapshot = file ? { state, file } : { state };
+  function publish(state) {
+    if (state === snapshot.state && lastFile === snapshot.file) return;
+    snapshot = lastFile ? { state, file: lastFile } : { state };
     try { onChange(); } catch { /* Status delivery must not prevent collection or cleanup. */ }
   }
 
@@ -51,33 +52,45 @@ export function createCursorLogger({ platform = process.platform, systemRoot = p
     if (current !== run) return;
     clearTimeout(run.timer);
     current = null;
-    publish(state, run.file);
+    publish(state);
     run.resolve();
-    maybeStart();
+    // Keep the finished file and its stop/error status visible until the next standby is ready.
+    warmStandby(run.started);
   }
 
   function completeExit(run, code) {
-    complete(run, run.error || (run.stopping && code === 0 ? 'detenido' : 'error: el registrador terminó antes de tiempo'));
+    const expected = run.stopping && (code === 0 || run.killedStandby);
+    const state = !expected ? 'error: el registrador terminó antes de tiempo'
+      : !enabled && !run.started ? 'apagado' : 'detenido';
+    complete(run, run.error || state);
   }
 
-  function stop(run = current) {
+  function stop(run = current, killStandby = false) {
     if (!run) return Promise.resolve();
     if (run.stopping) return run.done;
     run.stopping = true;
     if (!run.child) {
       // Cancel a launch still checking the executable. It cannot spawn after this.
-      complete(run, run.error || 'detenido');
+      completeExit(run, 0);
     } else {
       run.timer = setTimeout(() => {
         if (run.exitCode !== undefined) { completeExit(run, run.exitCode); return; }
         run.error ||= 'error: el registrador no se detuvo a tiempo';
-        publish(run.error, run.file);
+        publish(run.error);
         try { run.child.kill(); } catch { /* Keep the reservation until exit, even if kill fails. */ }
         run.resolve();
       }, STOP_TIMEOUT_MS);
       if (run.exitCode === undefined) {
-        try { run.child.stdin.end('fin\n'); }
-        catch { run.error ||= PIPE_ERROR; publish(run.error, run.file); }
+        if (killStandby && !run.started) {
+          try {
+            run.killedStandby = run.child.kill();
+            if (run.killedStandby) return run.done;
+          } catch { /* Use EOF if a standby cannot be killed immediately. */ }
+        }
+        try {
+          if (run.started) run.child.stdin.end('fin\n');
+          else run.child.stdin.end();
+        } catch { run.error ||= PIPE_ERROR; publish(run.error); }
       }
     }
     return run.done;
@@ -86,8 +99,18 @@ export function createCursorLogger({ platform = process.platform, systemRoot = p
   function fail(run, state) {
     if (current !== run || run.error) return;
     run.error = state;
-    publish(state, run.file);
+    publish(state);
     stop(run);
+  }
+
+  function start(run) {
+    if (!startAllowed || attempted || !run.child || run.stopping || run.error || run.exitCode !== undefined) return;
+    attempted = run.started = true;
+    standbyAttempts = 0;
+    lastFile = undefined;
+    // The script reads this as soon as it reaches standby, even if it is still compiling.
+    try { run.child.stdin.write('start\n'); } catch { fail(run, PIPE_ERROR); }
+    if (!run.error && !run.file && !run.stopping) publish('iniciando');
   }
 
   function mark(run) {
@@ -95,7 +118,7 @@ export function createCursorLogger({ platform = process.platform, systemRoot = p
     run.marked = true;
     try {
       run.child.stdin.write('marca\n');
-      if (!run.error) publish('marca puesta', run.file);
+      if (!run.error) publish('marca puesta');
     } catch { fail(run, PIPE_ERROR); }
   }
 
@@ -133,34 +156,43 @@ export function createCursorLogger({ platform = process.platform, systemRoot = p
       child.stdout.setEncoding('utf8').on('data', chunk => {
         if (current !== run || run.file || run.error) return;
         pending += chunk;
-        const end = pending.indexOf('\n');
-        if (end < 0 && pending.length <= READY_MAX_CHARS) return;
-        let ready;
-        if (end >= 0 && end <= READY_MAX_CHARS) {
-          try { ready = JSON.parse(pending.slice(0, end)); } catch { /* Invalid handshake. */ }
-        }
-        pending = '';
-        if (ready?.ready !== true || !localWindowsPath(ready.file)) {
-          fail(run, 'error: respuesta no válida del registrador');
-          return;
-        }
-        run.file = ready.file;
-        if (run.exitCode === undefined) {
-          publish(run.stopping ? 'deteniendo' : 'grabando', run.file);
-          mark(run);
+        while (current === run && !run.error) {
+          const end = pending.indexOf('\n');
+          if (end < 0 && pending.length <= READY_MAX_CHARS) return;
+          let reply;
+          if (end >= 0 && end <= READY_MAX_CHARS) {
+            try { reply = JSON.parse(pending.slice(0, end)); } catch { /* Invalid handshake. */ }
+          }
+          pending = end >= 0 ? pending.slice(end + 1) : '';
+          if (!run.standby && reply?.standby === true) {
+            run.standby = true;
+            if (!run.started && !run.stopping && run.exitCode === undefined) publish('en espera');
+          } else if (run.standby && run.started && reply?.ready === true && localWindowsPath(reply.file)) {
+            lastFile = run.file = reply.file;
+            if (run.exitCode === undefined) {
+              publish(run.stopping ? 'deteniendo' : 'grabando');
+              mark(run);
+            }
+            return;
+          } else {
+            fail(run, 'error: respuesta no válida del registrador');
+            return;
+          }
         }
       });
+      start(run);
     } catch { complete(run, START_ERROR); }
   }
 
-  function maybeStart() {
-    if (closed || !eligible || attempted || current) return;
-    attempted = true;
+  function warmStandby(keepStatus = false) {
+    // One standby retry, but never restart collection in the same stream after sending start.
+    if (closed || !enabled || attempted || current || standbyAttempts >= 2) return;
+    standbyAttempts++;
     // Reserve synchronously so repeated status updates can't start a second child.
     const run = { stopping: false, marked: false, pendingMark: false };
     run.done = new Promise(resolve => { run.resolve = resolve; });
     current = run;
-    publish('iniciando');
+    if (!keepStatus) publish('iniciando');
     void launch(run, folder);
   }
 
@@ -171,16 +203,32 @@ export function createCursorLogger({ platform = process.platform, systemRoot = p
       const isRecording = status.recording === true && status.recordingKnown !== false;
       const edge = isRecording && !recording;
       recording = isRecording;
-      const wanted = settings?.enabled === true && status.streaming === true;
-      eligible = wanted && status.streamingKnown !== false;
-      folder = settings?.folder === undefined ? '' : settings.folder;
-      if (!wanted) {
-        attempted = false;
-        stop();
+
+      const nextEnabled = settings?.enabled === true;
+      const nextFolder = settings?.folder === undefined ? '' : settings.folder;
+      const changed = nextEnabled !== enabled || nextFolder !== folder;
+      const replace = nextFolder !== folder && current && !current.started;
+      startAllowed = nextEnabled && status.streaming === true && status.streamingKnown !== false;
+      // Meld can retain streaming=true on disconnect. Don't admit a second start on reconnection.
+      const nextStreaming = status.streaming === true && (streaming || startAllowed);
+      if (changed || (!streaming && nextStreaming)) {
+        standbyAttempts = current && !current.started && !current.stopping && !replace ? 1 : 0;
+      }
+      enabled = nextEnabled;
+      folder = nextFolder;
+      streaming = nextStreaming;
+      if (!enabled || !streaming) attempted = false;
+      if (!enabled) {
+        if (current) stop(current, true);
+        else if (changed) publish('apagado');
         return;
       }
-      maybeStart();
-      if (edge && current && !current.stopping) {
+
+      if (replace) stop(current, true);
+      else if (!streaming && current?.started) stop();
+      warmStandby();
+      if (current) start(current);
+      if (edge && current?.started && !current.stopping) {
         current.pendingMark = true;
         mark(current);
       }

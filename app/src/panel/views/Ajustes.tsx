@@ -51,6 +51,7 @@ export function Meld({ parts }: { parts: string[] }) {
           onChange={e => live.patchConfig({ program: { cursorLogger: { folder: e.target.value } } })} />
       </label>
       <p className="hint">Solo en Windows. Montaje usa este registro para los zooms.</p>
+      <p className="hint">Si lo activas, el registrador queda listo en segundo plano mientras antena está abierta.</p>
       {cursorLogger && (program.cursorLogger?.enabled || cursorLogger.file) &&
         <p className="hint" role="status">Registrador: {cursorLogger.state}{cursorLogger.file && <> · <code>{cursorLogger.file}</code></>}</p>}
       {obs && <p className="hint">Configura la conexión de OBS en <a href="#/conexiones">Conexiones</a>.</p>}

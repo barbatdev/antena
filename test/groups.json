@@ -189,6 +189,7 @@
     "test/config-transfer-browser.test.mjs",
     "test/cursor-logger-panel-browser.test.mjs",
     "test/cursor-logger-warning-browser.test.mjs",
+    "test/custom-overlay-preview-browser.test.mjs",
     "test/custom-overlay-settings-browser.test.mjs",
     "test/custom-overlay-settings-panel-browser.test.mjs",
     "test/custom-overlays-browser.test.mjs",

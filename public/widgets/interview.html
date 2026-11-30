@@ -5,7 +5,7 @@
 <link href="/fonts.css" rel="stylesheet"><link href="/widgets/widget.css" rel="stylesheet"><link href="/theme.css" rel="stylesheet" id="eg-theme">
 <style>
 /* Direction B · "Cine a sangre": the media fills 1920×1080 under a vignette, the source sits top left
-   and the question is a card at the bottom. Without media the question or the post sits on a scrim. */
+   and the question is a card at the bottom. Without media the question or the post shows over the scene, with no backdrop. */
 @layer egdev {
 .root{opacity:0;transition:opacity .4s}
 .root.on{opacity:1}
@@ -16,11 +16,10 @@
 .full .fg{object-fit:contain}
 .full iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:#000}
 .full .ph{position:absolute;inset:0;background:radial-gradient(70% 70% at 50% 40%,#2a1c22,#0b0b0d)}
-.full::after{content:"";position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse 120% 90% at 50% 45%,transparent 35%,rgba(0,0,0,.55) 75%,rgba(0,0,0,.92) 100%),linear-gradient(0deg,rgba(0,0,0,.85),transparent 40%)}
-.full.yt::after{background:radial-gradient(ellipse 120% 90% at 50% 45%,transparent 55%,rgba(0,0,0,.45) 100%)}
 .play{position:absolute;left:50%;top:42%;width:140px;height:140px;margin:-70px;border-radius:50%;background:color-mix(in srgb,var(--red) 90%,transparent);display:grid;place-items:center;box-shadow:0 0 40px color-mix(in srgb,var(--red) calc(60% * var(--glow,1)),transparent)}
 .play::after{content:"";border-left:50px solid #fff;border-top:30px solid transparent;border-bottom:30px solid transparent;margin-left:14px}
-.scrim{position:absolute;inset:0;background:radial-gradient(ellipse 70% 60% at 50% 50%,rgba(6,1,3,.82),rgba(6,1,3,.35) 70%,transparent)}
+/* No darkening layer: the question and the post are cards that stand on their own over the scene. */
+.scrim{position:absolute;inset:0}
 .src{position:absolute;top:56px;left:96px;z-index:3;display:flex;align-items:center;gap:14px;max-width:1100px;background:rgba(0,0,0,.78);border:1px solid rgba(255,255,255,.22);border-radius:12px;padding:12px 22px 12px 12px;font:500 26px/1.2 var(--f-body);color:#fff}
 .src i{font:700 20px var(--f-cond);font-style:normal;letter-spacing:.18em;text-transform:uppercase;color:#000;background:var(--pink);border-radius:6px;padding:6px 10px 4px;flex:none}
 .src span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;overflow-wrap:anywhere}

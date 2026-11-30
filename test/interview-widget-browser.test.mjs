@@ -294,3 +294,28 @@ test('Entrevista › Capa shows the demo preview and the card is in the catalog'
     await waitDom(c, `[...document.querySelectorAll('main a[href="#/entrevista"]')].length > 0`, { timeoutMs: 15000 });
   } finally { await closeAll(() => chrome && closeChrome(chrome), close); }
 });
+
+test('no gradient backdrop: the question without media and full-screen media show the scene behind them', { timeout: 120000 }, async t => {
+  const ctx = await start(t); if (!ctx) return;
+  const { bin, base, close } = ctx;
+  let chrome;
+  try {
+    chrome = await open(bin, `${base}/widget/interview?demo&item=1`);
+    const c = chrome.cdp;
+    const layers = `JSON.stringify({
+      scrimShown: !document.getElementById('scrim').hidden,
+      scrim: getComputedStyle(document.getElementById('scrim')).backgroundImage,
+      fullAfter: getComputedStyle(document.getElementById('full'), '::after').backgroundImage,
+    })`;
+    // item 1: a question without media sits alone, with no darkening layer over the scene
+    await waitDom(c, `document.getElementById('root')?.classList.contains('on') && ${FITTED}`, { timeoutMs: 15000 });
+    const solo = JSON.parse(await run(c, layers));
+    assert.equal(solo.scrimShown, true, 'item 1 is the no-media layout');
+    assert.equal(solo.scrim, 'none', 'no gradient behind the question');
+    // item 3: full-screen media has no vignette over it
+    await c.send('Page.navigate', { url: `${base}/widget/interview?demo&item=3` });
+    await waitDom(c, `document.getElementById('root')?.classList.contains('on') && ${FITTED}`, { timeoutMs: 15000 });
+    assert.equal(JSON.parse(await run(c, layers)).fullAfter, 'none', 'no vignette over the media');
+    assert.deepEqual(await run(c, `window.__errors`), []);
+  } finally { await closeAll(() => chrome && closeChrome(chrome), close); }
+});

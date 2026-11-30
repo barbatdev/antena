@@ -120,8 +120,8 @@ for (const output of ['', folder]) {
     f.onlyChild();
     const { exe, args, options } = f.calls[0];
     assert.equal(exe, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
-    assert.deepEqual(args, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-      fileURLToPath(new URL('../src/cursor-logger.ps1', import.meta.url)), '-Control', ...(output ? ['-Carpeta', output] : [])]);
+    assert.deepEqual(args, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-InputFormat', 'None',
+      '-File', fileURLToPath(new URL('../src/cursor-logger.ps1', import.meta.url)), '-Control', ...(output ? ['-Carpeta', output] : [])]);
     assert.equal(options.shell, false);
     assert.equal(options.windowsHide, true);
     assert.deepEqual(options.stdio, ['pipe', 'pipe', 'pipe']);

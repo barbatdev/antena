@@ -10,24 +10,48 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { windowsHeldEnvironment } from '../src/held-recovery-windows.mjs';
 
-const windowsOnly = { skip: process.platform !== 'win32', timeout: 30_000 };
+const windowsOnly = {
+  skip: process.platform !== 'win32' ? 'Requires Windows PowerShell 5.1 with piped standard streams' : false,
+  timeout: 30_000,
+};
 const script = fileURLToPath(new URL('../src/cursor-logger.ps1', import.meta.url));
 
 async function runLogger(t, { badFolder = false } = {}) {
   const scratch = await mkdtemp(path.join(tmpdir(), 'antena-cursor-windows-'));
   const folder = path.join(scratch, 'Cursor ñ');
   let child, closed, stderr = '', stdout = '', stdinError;
+  const diagnostics = () => JSON.stringify({
+    code: child.exitCode, signal: child.signalCode, stdout, stderr, stdinError: stdinError?.message,
+  });
+  const within = async (step, ms, work) => {
+    const controller = new AbortController();
+    try {
+      return await Promise.race([
+        work(controller.signal),
+        delay(ms, undefined, { signal: controller.signal })
+          .then(() => assert.fail(`${step} timed out after ${ms}ms: ${diagnostics()}`)),
+      ]);
+    } finally { controller.abort(); }
+  };
   t.after(async () => {
     try {
-      if (child && child.exitCode === null && child.signalCode === null) child.kill();
-      if (closed) await closed;
-    } finally { await rm(scratch, { recursive: true, force: true }); }
+      if (child) {
+        child.stdin.end();
+        if (child.pid && child.exitCode === null && child.signalCode === null) child.kill();
+        await within('teardown close', 3_000, () => closed);
+      }
+    } finally {
+      child?.stdin.destroy();
+      child?.stdout.destroy();
+      child?.stderr.destroy();
+      await rm(scratch, { recursive: true, force: true });
+    }
   });
   if (badFolder) await writeFile(folder, 'not a directory');
   const systemRoot = process.env.SystemRoot;
   child = spawn(path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-    ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
-      '-Control', '-Carpeta', folder],
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-InputFormat', 'None',
+      '-File', script, '-Control', '-Carpeta', folder],
     { shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...windowsHeldEnvironment({ systemRoot, tempDir: scratch }) } });
   closed = new Promise(resolve => {
@@ -40,18 +64,26 @@ async function runLogger(t, { badFolder = false } = {}) {
   child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   const ready = async () => {
-    const [line] = await Promise.race([
-      once(lines, 'line', { signal: t.signal }),
+    const [line] = await within('ready line', 12_000, signal => Promise.race([
+      once(lines, 'line', { signal }),
       closed.then(result => assert.fail('exited before ready: ' + JSON.stringify(result) + '\n' + stderr)),
-    ]);
-    const { file } = JSON.parse(line);
-    assert.deepEqual(JSON.parse(line), { ready: true, file });
+    ]));
+    const reply = JSON.parse(line);
+    const { file } = reply;
+    assert.deepEqual(reply, { ready: true, file });
     assert.equal(path.dirname(file).toLowerCase(), folder.toLowerCase());
     assert.match(path.basename(file), /^cursor-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.jsonl$/);
     return { file, line };
   };
-  const finished = async () => ({ ...await closed, stdout, stderr, stdinError });
-  return { child, folder, ready, finished };
+  const waitForActivity = file => within('flushed marca and latido', 6_000, async signal => {
+    for (;;) {
+      const raw = await readFile(file, { encoding: 'utf8', signal });
+      if (['marca', 'latido'].every(type => raw.includes(`\r\n{"type":"${type}",`))) return;
+      await delay(50, undefined, { signal });
+    }
+  });
+  const finished = async () => ({ ...await within('process close', 6_000, () => closed), stdout, stderr, stdinError });
+  return { child, folder, ready, waitForActivity, finished };
 }
 
 async function assertLog(f, { file, line }, { heartbeat }) {
@@ -99,7 +131,7 @@ async function assertLog(f, { file, line }, { heartbeat }) {
 test('hidden PowerShell acknowledges ready and writes v1 marks, heartbeats and fin', windowsOnly, async t => {
   const f = await runLogger(t), ready = await f.ready();
   f.child.stdin.write('marca\n');
-  await delay(1500, undefined, { signal: t.signal });
+  await f.waitForActivity(ready.file);
   f.child.stdin.write('fin\n');
   await assertLog(f, ready, { heartbeat: true });
 });
@@ -112,6 +144,7 @@ test('EOF on stdin preserves pending marks and stops the hidden logger with fin'
 
 test('a startup error writes only to stderr and exits nonzero', windowsOnly, async t => {
   const f = await runLogger(t, { badFolder: true });
+  // An error must exit even if the parent has not sent input or closed the pipe.
   const { code, signal, error, stdout, stderr, stdinError } = await f.finished();
   assert.equal(code, 1);
   assert.equal(signal, null);

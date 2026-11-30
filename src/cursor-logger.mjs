@@ -110,7 +110,9 @@ export function createCursorLogger({ platform = process.platform, systemRoot = p
       const exe = win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
       if (spawner === spawn) await checkExecutable(exe);
       if (current !== run) return;
-      const args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-Control'];
+      // Reserve redirected stdin for the script's control reader, not PowerShell's pipeline.
+      const args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-InputFormat', 'None',
+        '-File', script, '-Control'];
       if (output !== '') args.push('-Carpeta', output);
       const child = run.child = spawner(exe, args, { shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env });
       // 'exit' can precede the final stdout data. Keep reading the ready line until 'close'.

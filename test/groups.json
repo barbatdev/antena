@@ -46,6 +46,7 @@
     "test/interactive.test.mjs",
     "test/interview-control-mcp.test.mjs",
     "test/interview-control.test.mjs",
+    "test/interview-widget-css.test.mjs",
     "test/interview-widget.test.mjs",
     "test/interviews-mcp.test.mjs",
     "test/interviews.test.mjs",

@@ -25,7 +25,6 @@ export function Meld({ parts }: { parts: string[] }) {
   const obsUrl = useLive(s => s.config.obs?.url || 'ws://127.0.0.1:4455');
   const m = useLive(s => s.config.meld || {});
   const program = useLive(s => s.config.program || {});
-  const cursorLogger = useLive(s => s.status.cursorLogger);
   const ses = useLive(s => s.meld?.session || { scenes: [], tracks: [] });
   const [url, setUrl] = useState(m.url || '');
   const on = st.state === 'conectado';
@@ -45,15 +44,7 @@ export function Meld({ parts }: { parts: string[] }) {
       <Switch checked={!!program.autoSession} onChange={x => live.patchConfig({ program: { autoSession: x } })}>Empezar un directo nuevo en el panel al empezar a emitir</Switch>
       <Switch checked={!!program.recordOnStart} onChange={x => live.patchConfig({ program: { recordOnStart: x } })}>Grabar al empezar el directo</Switch>
       <p className="hint">Solo al iniciar desde antena y cuando {obs ? 'el programa de emisión' : 'Meld'} confirme la emisión. Si ya estabas grabando, antena no toca esa grabación.</p>
-      <Switch checked={!!program.cursorLogger?.enabled} onChange={enabled => live.patchConfig({ program: { cursorLogger: { enabled } } })}>Registrar el cursor durante el directo</Switch>
-      <label>Carpeta del registro (opcional)
-        <input value={program.cursorLogger?.folder || ''} placeholder={'%USERPROFILE%\\Videos\\cursor'} className="mono" spellCheck={false}
-          onChange={e => live.patchConfig({ program: { cursorLogger: { folder: e.target.value } } })} />
-      </label>
-      <p className="hint">Solo en Windows. Montaje usa este registro para los zooms.</p>
-      <p className="hint">Si lo activas, el registrador queda listo en segundo plano mientras antena está abierta.</p>
-      {cursorLogger && (program.cursorLogger?.enabled || cursorLogger.file) &&
-        <p className="hint" role="status">Registrador: {cursorLogger.state}{cursorLogger.file && <> · <code>{cursorLogger.file}</code></>}</p>}
+      <p className="hint"><a href="#/cursor">Registro de cursor →</a></p>
       {obs && <p className="hint">Configura la conexión de OBS en <a href="#/conexiones">Conexiones</a>.</p>}
     </Sec>
   </>;

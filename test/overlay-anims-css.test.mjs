@@ -1,6 +1,6 @@
-// #364: the continuous animations of the goal, tier list and latest widgets run on the
-// compositor. They run for the whole stream inside a browser source, so none of their
-// animations or transitions may change a property that repaints on every frame.
+// #364: the goal, tier list and latest widget animations use transform/opacity.
+// Only the finite progress transitions may animate width: custom CSS needs the
+// actual fill width, rather than a translated full-width fill.
 // CSS review without a browser; the rendered behaviour is in overlay-anims-browser.test.mjs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -82,11 +82,12 @@ function animatedProperties(css) {
   };
   walk(tree, '');
   return uses.flatMap(use => use.kind === 'transition'
-    ? [{ where: `${use.where} transition`, property: use.name }]
-    : [...(keyframes.get(use.name) || [])].map(property => ({ where: `${use.where} animation ${use.name}`, property })));
+    ? [{ ...use, property: use.name }]
+    : [...(keyframes.get(use.name) || [])].map(property => ({ ...use, property })));
 }
 
-const repaintOffenders = css => animatedProperties(css).filter(({ property }) => REPAINT.has(property));
+const repaintOffenders = (css, widthSelector) => animatedProperties(css).filter(({ kind, where, property }) =>
+  REPAINT.has(property) && !(kind === 'transition' && where === widthSelector && property === 'width'));
 
 const styleOf = file => [...readFileSync(path.join(root, file), 'utf8').matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)].map(m => m[1]).join('\n');
 
@@ -110,10 +111,23 @@ test('the checker accepts compositor-only animations and static properties', () 
   assert.deepEqual(animatedProperties(css).map(a => a.property).sort(), ['opacity', 'opacity', 'scale', 'transform', 'transform', 'translate']);
 });
 
-for (const widget of ['goal', 'tierlist', 'latest']) {
-  test(`${widget}.html: no animation or transition changes width, background-position or box-shadow`, () => {
+test('the width exception only permits that selector\'s width transition', () => {
+  const css = `.fill{transition:width 1s,background-position 1s;animation:grow 1s infinite}
+    .other{transition:width 1s}
+    @keyframes grow{to{width:20px}}`;
+  assert.deepEqual(repaintOffenders(css, '.fill').map(({ where, kind, property }) => [where, kind, property]), [
+    ['.fill', 'transition', 'background-position'],
+    ['.fill', 'animation', 'width'],
+    ['.other', 'transition', 'width'],
+  ]);
+});
+
+for (const [widget, widthSelector] of [['goal', '.fill'], ['tierlist', '.bar i b'], ['latest']]) {
+  test(`${widget}.html: only fill width may transition on the paint path; keyframes use transform/opacity`, () => {
     const css = styleOf(`public/widgets/${widget}.html`);
     assert.ok(css.includes('@layer egdev'), 'the widget stylesheet was found');
-    assert.deepEqual(repaintOffenders(css), []);
+    assert.deepEqual(repaintOffenders(css, widthSelector), []);
+    assert.deepEqual(animatedProperties(css).filter(({ kind, property }) =>
+      kind === 'animation' && property !== 'transform' && property !== 'opacity'), []);
   });
 }

@@ -37,6 +37,7 @@ const routes = new Map([
   ['apariencia', lazyRoute(() => import('./Apariencia').then(m => ({ default: m.Apariencia })))],
   ['conexiones', lazyRoute(() => import('./Conexiones').then(m => ({ default: m.Conexiones })))],
   ['filtros', lazyRoute(() => import('./Ajustes').then(m => ({ default: m.Filtros })))],
+  ['cursor', lazyRoute(() => import('./CursorLogger').then(m => ({ default: m.CursorLogger })))],
   ['general', lazyRoute(() => import('./General').then(m => ({ default: m.General })))],
   ['acerca', lazyRoute(() => import('./AcercaDe').then(m => ({ default: m.AcercaDe })))],
 ]);

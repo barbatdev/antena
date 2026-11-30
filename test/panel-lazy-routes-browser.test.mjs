@@ -157,7 +157,7 @@ test('all panel views open from the production server with external HTTPS blocke
     ['atajos', 'Atajos y Stream Deck'], ['fuentes', 'Fuentes'], ['meld', 'Programa de emisión'],
     ['prompter', 'Paneles'], ['historial', 'Historial de alertas'], ['directos', 'Directos anteriores'],
     ['archivos', 'Archivos'], ['apariencia', 'Apariencia'], ['conexiones', 'Conexiones'],
-    ['filtros', 'Filtros y voz'], ['general', 'General'], ['acerca', 'Acerca de'],
+    ['filtros', 'Filtros y voz'], ['cursor', 'Registro de cursor'], ['general', 'General'], ['acerca', 'Acerca de'],
   ]) {
     await f.click(link('#nav', route));
     await f.wait(heading(title));

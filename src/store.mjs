@@ -37,7 +37,7 @@ export const DEFAULT_CONFIG = {
   overlay: { volume: 0.6, gapMs: 700, css: '', queueMax: 20 },   // css: común a todas las alertas; queueMax (#66): tope de la cola del overlay, 0 = sin tope
   tts: { enabled: true, voice: '', rate: 1, pitch: 1, volume: 1, maxChars: 200 },
   filters: DEFAULT_FILTERS,
-  program: { kind: 'meld', autoSession: true, recordOnStart: false },
+  program: { kind: 'meld', autoSession: true, recordOnStart: false, cursorLogger: { enabled: false, folder: '' } },
   obs: { url: 'ws://127.0.0.1:4455' },
   meld: { enabled: false, url: 'ws://127.0.0.1:13376' },
   panel: { onboardingDone: false },   // bienvenida del panel con tarjetas; true = ya la vio (se relanza desde General)

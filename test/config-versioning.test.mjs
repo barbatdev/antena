@@ -91,7 +91,7 @@ test('un archivo antiguo con objetivos se migra una vez y conserva la copia exac
 test('un archivo versión 1 mueve ambos ajustes a program y mantiene las demás claves', async t => {
   const f = await storeFixture(t, { configVersion: 1, program: { kind: 'obs' }, meld: { enabled: false, url: 'ws://localhost:1234', autoSession: false, recordOnStart: true } });
   await f.store.load();
-  assert.deepEqual(f.store.config.program, { kind: 'obs', autoSession: false, recordOnStart: true });
+  assert.deepEqual(f.store.config.program, { kind: 'obs', autoSession: false, recordOnStart: true, cursorLogger: { enabled: false, folder: '' } });
   assert.deepEqual(f.store.config.meld, { enabled: false, url: 'ws://localhost:1234' });
   const disk = JSON.parse(await readFile(f.file, 'utf8'));
   assert.equal(disk.configVersion, 3); assert.deepEqual(disk.program, f.store.config.program);
@@ -141,7 +141,7 @@ test('PUT acepta ambos nombres antiguos y guarda únicamente los nuevos', async 
   const f = await appFixture(t);
   const response = await f.call('PUT', '/api/config', { meld: { autoSession: false, recordOnStart: true } });
   assert.equal(response.status, 200);
-  assert.deepEqual(response.body.config.program, { kind: 'meld', autoSession: false, recordOnStart: true });
+  assert.deepEqual(response.body.config.program, { kind: 'meld', autoSession: false, recordOnStart: true, cursorLogger: { enabled: false, folder: '' } });
   assert.equal(Object.hasOwn(response.body.config.meld, 'autoSession'), false);
   assert.equal(Object.hasOwn(response.body.config.meld, 'recordOnStart'), false);
   const disk = JSON.parse(await readFile(path.join(f.dataDir, 'config.json'), 'utf8'));
@@ -166,7 +166,7 @@ test('config/set acepta los ajustes antiguos dentro de la sección Meld completa
   assert.deepEqual(await f.call('POST', '/api/config/set', { path: 'meld', value }),
     { status: 200, body: { path: 'meld', value: { enabled: false, url: value.url } } });
   const config = (await f.call('GET', '/api/config')).body;
-  assert.deepEqual(config.program, { kind: 'meld', autoSession: false, recordOnStart: true });
+  assert.deepEqual(config.program, { kind: 'meld', autoSession: false, recordOnStart: true, cursorLogger: { enabled: false, folder: '' } });
   const disk = JSON.parse(await readFile(path.join(f.dataDir, 'config.json'), 'utf8'));
   assert.deepEqual(disk.program, config.program); assert.deepEqual(disk.meld, { enabled: false, url: value.url });
 });
@@ -190,12 +190,13 @@ test('un cambio por alias publica program en el SSE y conserva ese estado en el 
   };
   assert.equal((await f.call('PUT', '/api/config', { meld: { autoSession: false, recordOnStart: true } })).status, 200);
   let event = await nextConfig();
-  assert.deepEqual(event.program, { kind: 'meld', autoSession: false, recordOnStart: true });
+  const expectedProgram = { kind: 'meld', autoSession: false, recordOnStart: true, cursorLogger: { enabled: false, folder: '' } };
+  assert.deepEqual(event.program, expectedProgram);
   assert.equal((await f.call('PUT', '/api/config', { chat: { sendTo: 'youtube' } })).status, 200);
   // #351: a program write may publish twice (store change, then after the OBS password is
   // stored); wait for the event that carries the chat change.
   do event = await nextConfig(); while (event.chat.sendTo !== 'youtube');
-  assert.equal(event.chat.sendTo, 'youtube'); assert.deepEqual(event.program, { kind: 'meld', autoSession: false, recordOnStart: true });
+  assert.equal(event.chat.sendTo, 'youtube'); assert.deepEqual(event.program, expectedProgram);
   await reader.cancel(); ctrl.abort();
 });
 

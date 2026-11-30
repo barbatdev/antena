@@ -272,7 +272,7 @@ export interface Config {
   chat: ChatConfig;
   overlay: OverlayConfig;
   meld: MeldConfig;
-  program?: { kind?: 'meld' | 'obs'; autoSession?: boolean; recordOnStart?: boolean };
+  program?: { kind?: 'meld' | 'obs'; autoSession?: boolean; recordOnStart?: boolean; cursorLogger?: { enabled?: boolean; folder?: string } };
   obs?: { url?: string; passwordSet?: boolean; [key: string]: unknown };
   panel: { onboardingDone?: boolean };
   tts: TtsConfig;
@@ -325,6 +325,7 @@ export interface Status {
   heldRecovery?: unknown;
   discord?: { state: string; sessionId: string | null };
   scheduleCalendar?: { state: string };
+  cursorLogger?: { state: string; file?: string };
 }
 
 // ---------- Meld ----------

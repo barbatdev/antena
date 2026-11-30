@@ -63,11 +63,12 @@ export function checkCiBaseline(report, tap) {
     const ipv6 = record.reason === 'sin loopback IPv6 en este entorno';
     const windowsSymlink = report?.environment?.platform === 'win32' &&
       /^(?:alias symlink no soportado en esta plataforma|symlink de directorio no soportado en esta plataforma|symlink no soportado(?: en esta plataforma)?) \((?:EPERM|ENOTSUP)\)$/.test(record.reason);
-    // Ensayos Windows reales (#47): solo se ejecutan en win32; fuera de Windows se
-    // omiten con estos motivos exactos y eso es parte de la política, no un skip crítico.
+    // Ensayos Windows reales (ACLs #47 y registrador de cursor): solo se ejecutan en win32;
+    // fuera de Windows se omiten con estos motivos exactos, no son skips críticos.
     const windowsReal = report?.environment?.platform !== 'win32' &&
       (record.reason === 'Requires Windows PowerShell 5.1 and real NTFS ACLs; not established on Linux' ||
-        record.reason === 'Requires real Windows/NTFS/PowerShell ACLs; NOT validated on Linux');
+        record.reason === 'Requires real Windows/NTFS/PowerShell ACLs; NOT validated on Linux' ||
+        record.reason === 'Requires Windows PowerShell 5.1 with piped standard streams');
     // Contratos POSIX (#83): en win32 se omiten con estos motivos exactos; su equivalente
     // nativo es el ensayo real de ACL de Windows. Fuera de Windows nunca se omiten.
     const posixOnly = report?.environment?.platform === 'win32' && WINDOWS_POSIX_SKIPS.includes(record.reason);

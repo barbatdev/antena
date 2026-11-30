@@ -27,6 +27,7 @@ const ICONS = {
   apariencia: [['circle', { cx: '13.5', cy: '6.5', r: '1.5' }], ['circle', { cx: '17.5', cy: '10.5', r: '1.5' }], ['circle', { cx: '8.5', cy: '7.5', r: '1.5' }], ['circle', { cx: '6.5', cy: '12.5', r: '1.5' }], P('M12 2a10 10 0 0 0 0 20c1 0 1.7-.8 1.7-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.8-1.7 1.7-1.7h2a5.5 5.5 0 0 0 5.5-5.5C22 6 17.5 2 12 2z')],
   conexiones: [P('M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z')],
   filtros: [P('M22 3H2l8 9.46V19l4 2v-8.54L22 3z')],
+  cursor: [P('m4 4 7 17 2.5-7.5L21 11 4 4z')],
   general: [['circle', { cx: '12', cy: '12', r: '3' }], P('M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z')],
   acerca: [['circle', { cx: '12', cy: '12', r: '10' }], P('M12 16v-4'), P('M12 8h.01')],
 } satisfies Record<string, IconData>;
@@ -78,6 +79,7 @@ export function Sidebar({ current }: { current: string }) {
       { href: '#/apariencia', label: 'Apariencia' },
       { href: '#/conexiones', label: 'Conexiones' },
       { href: '#/filtros', label: 'Filtros y voz' },
+      { href: '#/cursor', label: 'Registro de cursor' },
       { href: '#/general', label: 'General' },
       { href: '#/acerca', label: 'Acerca de' },
     ]],

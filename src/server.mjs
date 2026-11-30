@@ -30,6 +30,7 @@ import { registerMetricsRoutes } from './routes/metrics.mjs';
 import { createPushExport } from './push-export.mjs';
 import { createDiscord, validDiscordWebhook, validDiscordEmoji } from './discord.mjs';
 import { createScheduleCalendar, validScheduleCalendarToken } from './schedule-calendar.mjs';
+import { createCursorLogger } from './cursor-logger.mjs';
 import { registerMediaRoutes, MAX_UPLOAD } from './routes/media.mjs';
 import { registerInteractiveRoutes } from './routes/interactive.mjs';
 import { registerChatRoutes } from './routes/chat.mjs';
@@ -155,10 +156,11 @@ function sdRequestAllowed(req) {
 
 export async function createApp({ dataDir, mediaDir = process.env.ANTENA_MEDIA || path.join(ROOT, 'media'), log = console.log, heldRecoveryWindows, heldRecoveryIO, appDist, recordingTimers,
   push = { url: process.env.ANTENA_PUSH_URL, token: process.env.ANTENA_PUSH_TOKEN }, pushTimers, pushNow, pushTimeoutMs, configTransferIO, zipUploadLimit, zipExportLimit,
-  discordFetch, discordRetryDelayMs, discordTimeoutMs, scheduleCalendarTimeoutMs, appVersion } = {}) {
+  discordFetch, discordRetryDelayMs, discordTimeoutMs, scheduleCalendarTimeoutMs, cursorLoggerOptions, appVersion } = {}) {
   // Version announced to overlay pages (#355): a page that reconnects to another version reloads once.
   const buildVersion = appVersion ?? JSON.parse(await readFile(path.join(ROOT, 'package.json'), 'utf8')).version;
   let notifyPushStatus = () => {}, requestPushReconciliation = () => {}, notifyPushCheckpoint = () => {}, notifyDiscordStatus = () => {}, notifyScheduleStatus = () => {};
+  let notifyCursorLoggerStatus = () => {};
   // Validate private process settings before loading or changing any application state.
   const pushExport = createPushExport({ config: push, timers: pushTimers, now: pushNow, timeoutMs: pushTimeoutMs,
     onChange: () => notifyPushStatus(), onSpace: () => requestPushReconciliation(), onCheckpoint: () => notifyPushCheckpoint() });
@@ -255,6 +257,8 @@ export async function createApp({ dataDir, mediaDir = process.env.ANTENA_MEDIA |
     timeoutMs: discordTimeoutMs, onChange: () => notifyDiscordStatus() });
   await discord.load();
   const scheduleCalendar = createScheduleCalendar({ store, timeoutMs: scheduleCalendarTimeoutMs, onChange: () => notifyScheduleStatus() });
+  const cursorLogger = createCursorLogger({ ...cursorLoggerOptions, onChange: () => notifyCursorLoggerStatus() });
+  const observeCursorLogger = status => cursorLogger.observe(status, liveStore.config.program.cursorLogger);
   notifyPushCheckpoint = () => {
     for (const id of protectedArchives) if (pushExport.isDurable(id)) protectedArchives.delete(id);
     session._applyRetention().catch(() => {});
@@ -354,11 +358,13 @@ export async function createApp({ dataDir, mediaDir = process.env.ANTENA_MEDIA |
     push: pushExport.status(),
     discord: discord.status(session.data.id),
     scheduleCalendar: scheduleCalendar.status(),
+    cursorLogger: cursorLogger.status(),
   });
   const pushStatus = () => bus.send('status', status(), ['panel']);
   notifyPushStatus = pushStatus;
   notifyDiscordStatus = pushStatus;
   notifyScheduleStatus = pushStatus;
+  notifyCursorLoggerStatus = pushStatus;
   for (const src of [twitch, youtube, chat, program]) src.on('status', pushStatus);
 
   // eventos de plataforma → motor
@@ -586,6 +592,7 @@ export async function createApp({ dataDir, mediaDir = process.env.ANTENA_MEDIA |
     // meld is the legacy alias of program: publish program/obs from this single event.
     const programChanged = !!(patch.meld || patch.program || patch.obs);
     if (programChanged) includeProgramConfig = true;
+    if (patch.program || patch.all) observeCursorLogger(program.status);
     const panelSections = PANEL_CONFIG_SECTIONS.filter(key => patch[key] || patch.all);
     for (const key of panelSections) includedSections.add(key);
     if (patch.prompter || patch.chat || patch.alerts || patch.dock || patch.shortcuts || patch.themes || programChanged || panelSections.length || patch.all) pushPanelConfig();
@@ -754,6 +761,9 @@ export async function createApp({ dataDir, mediaDir = process.env.ANTENA_MEDIA |
     if (!store.config.scheduleCalendar?.enabled) { scheduleLive = true; youtubeAuto.begin(); }
     else beginYouTube();
   });
+  // Meld emits the streaming edge before its new snapshot. Observe the confirmed
+  // status instead, which also covers attaching to an already live program.
+  program.on('status', observeCursorLogger);
   // al conectar Twitch se lee su chat (o el canal indicado)
   twitch.on('status', st => {
     const ch = store.config.chat.twitchChannel || st.user;
@@ -1596,16 +1606,17 @@ export async function createApp({ dataDir, mediaDir = process.env.ANTENA_MEDIA |
   const isHttpClosing = () => closing;
   const closeHttp = () => {
     if (httpClosePromise) return httpClosePromise;
-    let idle, pushClose, discordClose;
+    let idle, pushClose, discordClose, cursorClose;
     try {
       clearTimeout(discordStartTimer);
       discordClose = discord.close();
       pushClose = pushExport.close(); // finish accepted queue writes, never wait for network retries
       closeAckWindow();          // terminal: la ventana no revive
       stopAdmission();
+      cursorClose = cursorLogger.close();
       idle = whenIdle();         // idle fresca: incluye handlers ACK admitidos en la ventana
     } catch (err) { httpClosePromise = Promise.reject(err); return httpClosePromise; }
-    httpClosePromise = Promise.all([idle, pushClose, discordClose]).then(() => new Promise((resolve, reject) => {
+    httpClosePromise = Promise.all([idle, pushClose, discordClose, cursorClose]).then(() => new Promise((resolve, reject) => {
       try {
         for (const { timer } of ssePings) clearInterval(timer);
         ssePings.clear();
@@ -1626,7 +1637,9 @@ export async function createApp({ dataDir, mediaDir = process.env.ANTENA_MEDIA |
     return httpClosePromise;
   };
 
-  const app = { latestHistory, server, store, bus, twitch, youtube, chat, meld, program, session, engine, timers, interactive, viewers, channelTotals, followers, refreshFollowers, teleprompter, interviews, customOverlays, mediaDir, port: null, stopAdmission, closeHttp, isHttpClosing, closeUpgradedConnections, beginAckWindow, captureAckWindow, closeAckWindow, ackWindowPhase, waitIdle: whenIdle, beginLayerHideDrain, drainLayerHides, beginAutoSessionDrain, drainAutoSession, drainChatMetrics, settleChatMetrics };
+  const app = { latestHistory, server, store, bus, twitch, youtube, chat, meld, program, session, engine, timers, interactive, viewers, channelTotals, followers, refreshFollowers, teleprompter, interviews, customOverlays, mediaDir, port: null, stopAdmission, closeHttp, isHttpClosing, closeUpgradedConnections, beginAckWindow, captureAckWindow, closeAckWindow, ackWindowPhase, waitIdle: whenIdle, beginLayerHideDrain, drainLayerHides, beginAutoSessionDrain, drainAutoSession, drainChatMetrics, settleChatMetrics, closeCursorLogger: cursorLogger.close };
+  // Warm from saved config on the first successful bind, not on relistens.
+  server.once('listening', () => observeCursorLogger(program.status));
   return app;
 }
 
@@ -1817,6 +1830,8 @@ export async function startServer({ log = console.log, quiet = false, shutdownTi
     };
     try {
       deadline = shutdownDeadlineTimers.setTimeout(() => { safeLog('[parada] drenado agotado'); process.exit(1); }, shutdownTimeoutMs);
+      // Start stopping the logger now, in parallel with other drains; closeHttp awaits it.
+      void app.closeCursorLogger();
       // Timers fallido no debe saltar el corte de Engine ni la persistencia independiente.
       let timersFailed = false;
       let youtubeFailed = false;

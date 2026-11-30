@@ -219,6 +219,8 @@ From there you can see scenes, layers and tracks, change scene with a click, sho
 
 Meld's public API exposes recording state, not recording IDs: an indistinguishable simultaneous recording started elsewhere cannot be attributed perfectly. Disconnections, unknown state, observed external stops and other stream/recording control commands cancel antena's ownership; check Meld before changing a recording manually. The shared settings are `program.autoSession` (default `true`) and `program.recordOnStart` (default `false`); the old names `meld.autoSession` and `meld.recordOnStart` remain accepted by config writes and imports. `status.meld.recordingKnown` and `status.meld.recordingWarning` are available in status, snapshots and panel SSE.
 
+On Windows, **Registrar el cursor durante el directo** (under **Ajustes › Registro de cursor**, off by default) saves a local JSONL file for Montaje's zooms and marks the confirmed recording start. See the [cursor logging guide](docs/cursor-logger.md) for the output folder and validation steps.
+
 In every alert, variation or command, **Actions on fire** runs right when the alert appears on screen:
 
 | Action | What it does |

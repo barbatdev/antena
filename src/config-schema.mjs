@@ -24,6 +24,7 @@ import { LOOK_SECTIONS } from './theme-looks.mjs';
 import { THEME_RULES, THEME_RANGES, themeFieldError, themeIconError, keepValidIcons } from './theme.mjs';
 import { DOCK_LAYOUTS } from './dock-layout.mjs';
 import { validScheduleCalendarUrl, SCHEDULE_CALENDAR_URL_ERROR } from './schedule-calendar.mjs';
+import { validCursorLoggerFolder } from './cursor-logger.mjs';
 // #130: animaciones de los mensajes del chat en pantalla, las mismas para entrar y para salir;
 // fuente única compartida con el widget y el panel.
 import { CHAT_ANIMS } from '../public/widgets/chat-anims.js';
@@ -188,7 +189,11 @@ const THEME_SCHEMA = Object.fromEntries(Object.keys(THEME_RULES).map(k => [k, {
   ...(k === 'icons' ? { repair: keepValidIcons } : {}),
 }]));
 
-const PROGRAM_SCHEMA = { kind: { ...en(['meld', 'obs']), rejectNull: true }, autoSession: bool, recordOnStart: { ...bool, rejectNull: true } };
+const CURSOR_LOGGER_SCHEMA = { enabled: { ...bool, rejectNull: true }, folder: { kind: 'cursorfolder' } };
+const PROGRAM_SCHEMA = {
+  kind: { ...en(['meld', 'obs']), rejectNull: true }, autoSession: bool, recordOnStart: { ...bool, rejectNull: true },
+  cursorLogger: CURSOR_LOGGER_SCHEMA,
+};
 const OBS_SCHEMA = { url: { kind: 'wsurl' }, password: str, passwordSet: bool };
 
 export const CONFIG_SCHEMA = {
@@ -411,7 +416,12 @@ function checkNode(node, value, path, errors) {
     if (!validScheduleCalendarUrl(value)) errors.push({ path, message: SCHEDULE_CALENDAR_URL_ERROR });
     return;
   }
-  if (node === PROGRAM_SCHEMA) {
+  if (node?.kind === 'cursorfolder' && value !== undefined) {
+    if (!validCursorLoggerFolder(value))
+      errors.push({ path, message: `${path}: se esperaba una ruta absoluta local de Windows o un valor vacío` });
+    return;
+  }
+  if (node === PROGRAM_SCHEMA || node === CURSOR_LOGGER_SCHEMA) {
     if (value !== undefined) checkObject(node, value, path, errors);
     return;
   }
@@ -612,7 +622,7 @@ export function validateImportedChatVariants(previous, next, defaultChat) {
 /** Tramos de ruta que llegarían al prototipo de los objetos: nunca se leen ni se escriben. */
 export const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 /** Hojas con un valor simple: por debajo no hay nada que guardar (lo convertiría en objeto). */
-const HOJAS = new Set(['num', 'str', 'bool', 'enum', 'arrStr', 'theme', 'wsurl', 'scheduleurl']);
+const HOJAS = new Set(['num', 'str', 'bool', 'enum', 'arrStr', 'theme', 'wsurl', 'scheduleurl', 'cursorfolder']);
 
 /** Valida el valor de una ruta con puntos («overlay.queueMax», «widgets.goals.0.target»).
  *  Las rutas sin esquema (claves nuevas) se aceptan, pero nunca las que tocan el prototipo,
@@ -673,7 +683,7 @@ export function sanitizeConfig(config, defaults) {
     for (const [k, node] of Object.entries(schema)) {
       const path = `${prefix}.${k}`;
       const v = value?.[k], d = def?.[k];
-      if (node === PROGRAM_SCHEMA || node === OBS_SCHEMA) {
+      if (node === PROGRAM_SCHEMA || node === OBS_SCHEMA || node === CURSOR_LOGGER_SCHEMA) {
         if (!v || typeof v !== 'object' || Array.isArray(v)) {
           value[k] = structuredClone(d);
           warnings.push({ path, message: `${path}: valor inválido; uso el valor por defecto` });

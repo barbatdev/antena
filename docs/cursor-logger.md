@@ -6,6 +6,8 @@ Con el ajuste activado, Antena deja un proceso oculto de PowerShell listo en seg
 
 Al terminar el directo, desactivar el ajuste o cerrar Antena, el registrador intenta cerrar el archivo abierto con un evento `fin`. Si Antena sigue abierta y el ajuste está activado, prepara otro proceso para el siguiente directo. Cambiar la carpeta sustituye el proceso en espera, sin mover el archivo de un directo en curso. El estado y la ruta del último archivo aparecen en **Ajustes › Registro de cursor**; si el registrador falla, el directo continúa.
 
+Con el ajuste activado, el dock y la vista **Directo** muestran si el cursor se está registrando y si ya tiene la marca de sincronización. Tras cinco segundos de emisión, verás un aviso en rojo si el registrador no está grabando. Si el programa de emisión y el registrador llevan más de cinco segundos grabando a la vez sin la marca, también verás un aviso. Pulsa el aviso de **Directo** para abrir **Ajustes › Registro de cursor**.
+
 ## Archivo y privacidad
 
 La carpeta predeterminada es `%USERPROFILE%\Videos\cursor`. Para usar otra, introduce una ruta absoluta local de Windows, por ejemplo `D:\Grabaciones\cursor`, y pulsa Intro o sal del campo para guardarla. Para volver a la ruta de Windows, pulsa **Usar la carpeta predeterminada**. **Con Montaje**, usa la carpeta acordada `E:\Videos\directos\_cursor` (en WSL, `/mnt/e/Videos/directos/_cursor/`): Antena la crea si no existe y, después del directo, la ingesta de Montaje mueve el archivo que cubre la grabación a la carpeta del directo como `cursor.jsonl`. El contrato del formato vive en Montaje (`docs/formato-registro-cursor.md`). El nombre es `cursor-AAAA-MM-DD_HH-mm-ss.jsonl` (hora local). El registrador no sobrescribe archivos existentes.

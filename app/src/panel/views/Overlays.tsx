@@ -1,13 +1,13 @@
 // Overlays propios (S3, S10): el catálogo en tarjetas → slide con el editor HTML/CSS/JS, la vista
 // previa en vivo y las pruebas. Lo que el agente crea o cambia por MCP llega por SSE; si hay
 // cambios sin guardar, el editor no los pisa: avisa y deja cargar la versión nueva a mano.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { OVERLAY_ACTION_LABELS } from '../../../../src/actions.mjs';
 import { del, enc, get, post, put } from '../../lib/api';
 import { live, useLive } from '../../lib/live';
 import { ManualDraft } from '../../lib/manual-draft';
 import { isSaving, registerDraft, useDraftVersion, useManualSave } from '../../lib/draft';
-import { BrowserSource, codeTab, confirmDelete, copy, EmptyState, guard, Icon, Panel, Stage, Switch, WidgetLayout } from '../../lib/ui';
+import { BrowserSource, codeTab, confirmDelete, copy, EmptyState, guard, Icon, Panel, ScaledFrame, Stage, Switch, WidgetLayout } from '../../lib/ui';
 import { Card, CardGroup, PageHead, SaveBar, Slide, Tabs } from '../../lib/layout';
 import { IC } from '../../lib/icons';
 import { go } from '../router';
@@ -36,10 +36,44 @@ const approvalsOf = (o: CustomOverlay | null | undefined) => o
 /** Firma de los valores: cambiarlos (p. ej. por MCP) tampoco cambia updatedAt. */
 const valuesOf = (o: CustomOverlay | null | undefined) => JSON.stringify(o?.values ?? {});
 
+function OverlayPlaceholder() {
+  return <div className="lv-coverlay"><i /><b>HTML</b></div>;
+}
+
+function skipThumbnailTabStop(frame: HTMLIFrameElement | null) {
+  if (frame) frame.tabIndex = -1;
+}
+
+function OverlayThumbnailFrame({ overlay: { id, name, width, height } }: { overlay: CustomOverlay }) {
+  const [loaded, setLoaded] = useState(false);
+  return <>
+    {loaded ? null : <OverlayPlaceholder />}
+    <ScaledFrame src={`/custom/${enc(id)}`} w={width} h={height} title={`Vista previa de ${name}`}
+      className={loaded ? 'lv-still' : 'lv-still is-loading'} frameRef={skipThumbnailTabStop} onLoad={() => setLoaded(true)} />
+  </>;
+}
+
+/** Miniatura del mismo marco que el editor; fuera de la vista no mantiene una conexión abierta. */
+function OverlayThumbnail({ overlay }: { overlay: CustomOverlay }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    if (!box.current) return;
+    const threshold = 0.01;
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.intersectionRatio >= threshold), { threshold });
+    observer.observe(box.current);
+    return () => observer.disconnect();
+  }, []);
+  return <div ref={box} className="lv-coverlay-thumb" inert style={{ '--coverlay-fit': `${100 * overlay.width / overlay.height}cqh` } as CSSProperties}>
+    {visible ? <OverlayThumbnailFrame overlay={overlay} /> : <OverlayPlaceholder />}
+  </div>;
+}
+
 /** Catálogo de overlays propios. Lo que crea el agente por MCP aparece aquí sin recargar. */
 export function Overlays({ parts }: { parts: string[] }) {
   const list: CustomOverlay[] = useLive(s => s.customOverlays || []);
   const open = parts[1];
+  const editing = !!open && list.some(o => o.id === open);
   const create = guard(async () => {
     const { overlay } = await post<{ overlay: CustomOverlay }>('/api/custom-overlays', { name: 'Overlay nuevo' });
     live.update(s => ({ customOverlays: [...(s.customOverlays || []).filter(o => o.id !== overlay.id), overlay] }));
@@ -55,7 +89,7 @@ export function Overlays({ parts }: { parts: string[] }) {
         <CardGroup title="Tus personalizados" count={list.length} note="Cada uno es una capa de navegador: su dirección está también en Fuentes del programa de emisión" wide>
           {list.map(o => <Card key={o.id} href={`#/overlays/${enc(o.id)}`} label={`Abrir ${o.name}`} open={open === o.id}
             title={o.name} aside={<span className="lv-cmeta">{size(o)}</span>}
-            thumb={<div className="lv-coverlay"><i /><b>HTML</b></div>}
+            thumb={!editing && o.width > 0 && o.height > 0 ? <OverlayThumbnail overlay={o} /> : <OverlayPlaceholder />}
             foot={<><span className="lv-cmeta">/custom/{o.id}</span><span className="sp" />
               <button type="button" className="eg-btn eg-btn--ghost eg-btn--sm" onClick={() => copy(`${origin()}/custom/${o.id}`)}>Copiar URL</button></>} />)}
         </CardGroup>
@@ -63,7 +97,7 @@ export function Overlays({ parts }: { parts: string[] }) {
       : <EmptyState action={<button type="button" className="eg-btn eg-btn--secondary eg-btn--sm" onClick={create}>Crear uno vacío</button>}>
         Todavía no hay overlays propios. Pídele a Claude: «crea un overlay con un marco para la cámara», o crea uno vacío y escribe el HTML, el CSS y el JavaScript aquí.
       </EmptyState>}
-    {open && list.some(o => o.id === open) ? <OverlaySlide key={open} id={open} /> : null}
+    {editing ? <OverlaySlide key={open} id={open} /> : null}
   </>;
 }
 

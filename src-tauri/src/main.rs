@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use nexo_policy::{hub_menu_items, tray_action, TrayAction};
 #[cfg(windows)]
-use nexo_policy::{action_outcome, hub_menu, live_request, live_state, record_conflict, HubIcon, LiveRequest, LiveState};
+use nexo_policy::{action_outcome, hub_menu, live_request, live_state, record_conflict, window_toggle, HubIcon, HubState, LiveRequest, LiveState, WindowToggle};
 use server_identity::{connection_failure, decide, expected_id, framed_match, Decision, MAX_RESPONSE_BYTES};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -599,6 +599,10 @@ const PANEL_WINDOWS_EVENT: &str = "antena://panel-windows";
 
 fn notify_panel_windows(app: &AppHandle) {
     let _ = app.emit_to("main", PANEL_WINDOWS_EVENT, ());
+    // The Nexo hub menu offers to close an open prompter or dock: keep its labels in step. The open
+    // commands call this once their window exists and the Destroyed event once it is gone.
+    #[cfg(windows)]
+    publish_hub(app, None);
 }
 
 fn valid_panel_close_label(label: &str) -> bool {
@@ -895,7 +899,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<tauri::tray::TrayIcon<tauri::Wry
 // ---------- Nexo hub actions ----------
 // State behind the last published hub menu; live actions follow the label the user saw.
 #[cfg(windows)]
-static PUBLISHED_LIVE: Mutex<LiveState> = Mutex::new(LiveState { streaming: false, recording: false });
+static PUBLISHED_HUB: Mutex<HubState> = Mutex::new(HubState {
+    live: LiveState { streaming: false, recording: false },
+    prompter_open: false,
+    dock_open: false,
+});
 #[cfg(windows)]
 const LIVE_POLL: Duration = Duration::from_secs(2);
 // A deferred action can arrive right after launch, before the server answers.
@@ -903,7 +911,7 @@ const LIVE_POLL: Duration = Duration::from_secs(2);
 const LIVE_SERVER_WAIT: Duration = Duration::from_secs(15);
 
 #[cfg(windows)]
-fn nexo_items(state: LiveState) -> Vec<tauri_plugin_nexo::MenuItemWithMetadata> {
+fn nexo_items(state: HubState) -> Vec<tauri_plugin_nexo::MenuItemWithMetadata> {
     use tauri_plugin_nexo::{MenuIcon, MenuItemWithMetadata};
     hub_menu(state).into_iter().map(|item| MenuItemWithMetadata {
         id: item.id.into(),
@@ -928,9 +936,25 @@ fn server_status(app: &AppHandle) -> Option<serde_json::Value> {
     server_identity::status_json(&response?)
 }
 
+// The hub as it is now: the windows are read from the app, not from what the menu says.
 #[cfg(windows)]
-fn publish_live(app: &AppHandle, state: LiveState) {
-    let mut published = PUBLISHED_LIVE.lock().unwrap();
+fn hub_state(app: &AppHandle, live: LiveState) -> HubState {
+    HubState {
+        live,
+        prompter_open: app.get_webview_window("prompter").is_some(),
+        dock_open: app.get_webview_window("dock").is_some(),
+    }
+}
+
+// Publishes the menu when it differs from the last one. `live` is a fresh stream and recording state;
+// None keeps the last published one, because a window event does not poll the server. The windows are
+// read under the lock, so a sample taken before a window event cannot overwrite a newer one. Nothing in
+// here calls back into the app (replace_menu_with_metadata only queues the menu), so it is safe on the
+// main thread, where the window events run.
+#[cfg(windows)]
+fn publish_hub(app: &AppHandle, live: Option<LiveState>) {
+    let mut published = PUBLISHED_HUB.lock().unwrap();
+    let state = hub_state(app, live.unwrap_or(published.live));
     if *published == state { return; }
     let Some(handle) = tauri_plugin_nexo::handle(app) else { return };
     match handle.replace_menu_with_metadata(nexo_items(state)) {
@@ -943,8 +967,9 @@ fn publish_live(app: &AppHandle, state: LiveState) {
 fn poll_live_state(app: AppHandle) {
     std::thread::spawn(move || loop {
         std::thread::sleep(LIVE_POLL);
-        let state = server_status(&app).map(|status| live_state(&status)).unwrap_or_default();
-        publish_live(&app, state);
+        let live = server_status(&app).map(|status| live_state(&status)).unwrap_or_default();
+        // Also folds in the open windows: a safety net for a window event that did not publish.
+        publish_hub(&app, Some(live));
     });
 }
 
@@ -991,11 +1016,34 @@ fn run_live_request(app: &AppHandle, request: LiveRequest) -> (bool, String) {
     action_outcome(&request, response.as_deref())
 }
 
+// Closes a hub window that is open, the second state of its toggle. Like close_panel_window it asks
+// with close(): only "main" vetoes a close request (on_window_event), so the window is destroyed and
+// its Destroyed event re-publishes the menu (notify_panel_windows). One that is already gone is the
+// state the user asked for.
+#[cfg(windows)]
+fn close_hub_window(app: &AppHandle, label: &str) -> bool {
+    let Some(window) = app.get_webview_window(label) else { return true };
+    window.close().map_err(|error| eprintln!("[antena] no se pudo cerrar la ventana {label}: {error}")).is_ok()
+}
+
 // Runs on the main thread; every path answers exactly once (a dropped responder reports failure).
 #[cfg(windows)]
 fn nexo_action(app: &AppHandle, id: &str, reply: tauri_plugin_nexo::ActionResponder) {
-    let published = *PUBLISHED_LIVE.lock().unwrap();
-    let Some(request) = tray_action(id).and_then(|action| live_request(&action, published)) else {
+    let action = tray_action(id);
+    let published = PUBLISHED_HUB.lock().unwrap().live;
+    // The prompter and the dock close when their window is open right now, whatever the label said.
+    // Opening them, like every action that is not live, keeps the tray behavior below.
+    let closing = match action.as_ref().and_then(|action| window_toggle(action, hub_state(app, published))) {
+        Some(WindowToggle::ClosePrompter) => Some(("prompter", "Prompter cerrado.", "No se pudo cerrar el prompter.")),
+        Some(WindowToggle::CloseDock) => Some(("dock", "Dock cerrado.", "No se pudo cerrar el dock.")),
+        Some(WindowToggle::OpenPrompter | WindowToggle::OpenDock) | None => None,
+    };
+    if let Some((label, closed, failed)) = closing {
+        let ok = close_hub_window(app, label);
+        reply.respond(ok, Some((if ok { closed } else { failed }).into()));
+        return;
+    }
+    let Some(request) = action.and_then(|action| live_request(&action, published)) else {
         dispatch_tray_action(app, id);
         reply.respond(true, None);
         return;
@@ -1004,7 +1052,7 @@ fn nexo_action(app: &AppHandle, id: &str, reply: tauri_plugin_nexo::ActionRespon
     std::thread::spawn(move || {
         let (ok, message) = run_live_request(&app, request);
         reply.respond(ok, Some(message));
-        if let Some(status) = server_status(&app) { publish_live(&app, live_state(&status)); }
+        if let Some(status) = server_status(&app) { publish_hub(&app, Some(live_state(&status))); }
     });
 }
 
@@ -1013,7 +1061,7 @@ fn nexo_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     use tauri_plugin_nexo::{AppInfo, Options, QuitDecision};
 
     // Registered before setup so Nexo can deliver a deferred action as soon as the app starts.
-    let items = nexo_items(*PUBLISHED_LIVE.lock().unwrap());
+    let items = nexo_items(*PUBLISHED_HUB.lock().unwrap());
     let options = Options::new(
         AppInfo { id: "antena".into(), name: "Antena".into(), version: env!("CARGO_PKG_VERSION").into() },
         build_tray,

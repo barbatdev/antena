@@ -108,6 +108,12 @@ fn response_id(response: &[u8]) -> Option<(String, bool)> {
     Some((instance.get("id")?.as_str()?.to_owned(), framed))
 }
 
+/// Full `/api/status` JSON of an already verified response.
+#[cfg(windows)]
+pub fn status_json(response: &[u8]) -> Option<serde_json::Value> {
+    Some(response_value(response)?.0)
+}
+
 #[cfg(any(windows, test))]
 pub fn persistence(response: &[u8]) -> Option<serde_json::Value> {
     response_value(response)?.0.get("persistence").cloned()

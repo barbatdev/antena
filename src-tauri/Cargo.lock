@@ -2242,8 +2242,8 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "nexo-protocol"
-version = "0.1.0"
-source = "git+https://github.com/egdev6/tauri-plugin-nexo?tag=v0.1.1#81663e61efeaf9f7b83d34d814cfdcc9d2d9449a"
+version = "0.2.0"
+source = "git+https://github.com/egdev6/tauri-plugin-nexo?tag=v0.2.0#450dd5e24bed12f43afeec2babf22f735d45e34f"
 dependencies = [
  "serde",
  "serde_json",
@@ -3889,11 +3889,12 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-nexo"
-version = "0.1.1"
-source = "git+https://github.com/egdev6/tauri-plugin-nexo?tag=v0.1.1#81663e61efeaf9f7b83d34d814cfdcc9d2d9449a"
+version = "0.2.0"
+source = "git+https://github.com/egdev6/tauri-plugin-nexo?tag=v0.2.0#450dd5e24bed12f43afeec2babf22f735d45e34f"
 dependencies = [
  "log",
  "nexo-protocol",
+ "serde",
  "tauri",
  "tokio",
  "windows-sys 0.61.2",

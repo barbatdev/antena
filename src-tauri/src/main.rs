@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use nexo_policy::{hub_menu_items, tray_action, TrayAction};
+#[cfg(windows)]
+use nexo_policy::{action_outcome, hub_menu, live_request, live_state, record_conflict, HubIcon, LiveRequest, LiveState};
 use server_identity::{connection_failure, decide, expected_id, framed_match, Decision, MAX_RESPONSE_BYTES};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -850,7 +852,8 @@ fn dispatch_tray_action(app: &AppHandle, id: &str) {
             let _ = app.shell().open(url, None);
         }
         Some(TrayAction::Quit) => quit_from_tray(app),
-        None => {}
+        // Only the Nexo hub offers these; nexo_action runs them and reports the result.
+        Some(TrayAction::Stream | TrayAction::Record) | None => {}
     }
 }
 
@@ -889,21 +892,133 @@ fn build_tray(app: &AppHandle) -> tauri::Result<tauri::tray::TrayIcon<tauri::Wry
     .build(app)
 }
 
+// ---------- Nexo hub actions ----------
+// State behind the last published hub menu; live actions follow the label the user saw.
+#[cfg(windows)]
+static PUBLISHED_LIVE: Mutex<LiveState> = Mutex::new(LiveState { streaming: false, recording: false });
+#[cfg(windows)]
+const LIVE_POLL: Duration = Duration::from_secs(2);
+// A deferred action can arrive right after launch, before the server answers.
+#[cfg(windows)]
+const LIVE_SERVER_WAIT: Duration = Duration::from_secs(15);
+
+#[cfg(windows)]
+fn nexo_items(state: LiveState) -> Vec<tauri_plugin_nexo::MenuItemWithMetadata> {
+    use tauri_plugin_nexo::{MenuIcon, MenuItemWithMetadata};
+    hub_menu(state).into_iter().map(|item| MenuItemWithMetadata {
+        id: item.id.into(),
+        label: item.label.into(),
+        enabled: item.enabled,
+        checked: None,
+        icon: Some(match item.icon {
+            HubIcon::Open => MenuIcon::Open,
+            HubIcon::Note => MenuIcon::Note,
+            HubIcon::Play => MenuIcon::Play,
+            HubIcon::Stop => MenuIcon::Stop,
+            HubIcon::Record => MenuIcon::Record,
+        }),
+        group: Some(item.group.into()),
+    }).collect()
+}
+
+#[cfg(windows)]
+fn server_status(app: &AppHandle) -> Option<serde_json::Value> {
+    let st = app.try_state::<Server>()?;
+    let (_, _, response) = status_probe_response(st.port, &st.data, false);
+    server_identity::status_json(&response?)
+}
+
+#[cfg(windows)]
+fn publish_live(app: &AppHandle, state: LiveState) {
+    let mut published = PUBLISHED_LIVE.lock().unwrap();
+    if *published == state { return; }
+    let Some(handle) = tauri_plugin_nexo::handle(app) else { return };
+    match handle.replace_menu_with_metadata(nexo_items(state)) {
+        Ok(()) => *published = state,
+        Err(error) => eprintln!("[antena] no se pudo actualizar el menú de Nexo: {error}"),
+    }
+}
+
+#[cfg(windows)]
+fn poll_live_state(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(LIVE_POLL);
+        let state = server_status(&app).map(|status| live_state(&status)).unwrap_or_default();
+        publish_live(&app, state);
+    });
+}
+
+// Verify the server identity and send the request on the same connection, as shutdown does.
+#[cfg(windows)]
+fn post_if_matching(port: u16, data: &Path, path: &str, body: &str) -> Option<Vec<u8>> {
+    let (Decision::Reuse, Some(mut stream)) = status_probe(port, data, true) else { return None };
+    stream.set_write_timeout(Some(Duration::from_secs(2))).ok()?;
+    let request = format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    stream.write_all(request.as_bytes()).ok()?;
+    // The program commands wait for the broadcast program, which has its own 8 s request timeout.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut response = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let remaining = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())?;
+        stream.set_read_timeout(Some(remaining)).ok()?;
+        match stream.read(&mut buf) {
+            Ok(0) => return Some(response),
+            Ok(n) => {
+                if response.len() + n > MAX_RESPONSE_BYTES { return None; }
+                response.extend_from_slice(&buf[..n]);
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn run_live_request(app: &AppHandle, request: LiveRequest) -> (bool, String) {
+    let deadline = Instant::now() + LIVE_SERVER_WAIT;
+    let status = loop {
+        if let Some(status) = server_status(app) { break status; }
+        if Instant::now() >= deadline {
+            return (false, "Antena todavía está arrancando; inténtalo de nuevo en unos segundos.".into());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    if !request.path.ends_with("/stream") {
+        if let Some(conflict) = record_conflict(request.start, &status) { return (false, conflict.into()); }
+    }
+    let Some(st) = app.try_state::<Server>() else { return action_outcome(&request, None) };
+    let response = post_if_matching(st.port, &st.data, request.path, request.body);
+    action_outcome(&request, response.as_deref())
+}
+
+// Runs on the main thread; every path answers exactly once (a dropped responder reports failure).
+#[cfg(windows)]
+fn nexo_action(app: &AppHandle, id: &str, reply: tauri_plugin_nexo::ActionResponder) {
+    let published = *PUBLISHED_LIVE.lock().unwrap();
+    let Some(request) = tray_action(id).and_then(|action| live_request(&action, published)) else {
+        dispatch_tray_action(app, id);
+        reply.respond(true, None);
+        return;
+    };
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let (ok, message) = run_live_request(&app, request);
+        reply.respond(ok, Some(message));
+        if let Some(status) = server_status(&app) { publish_live(&app, live_state(&status)); }
+    });
+}
+
 #[cfg(windows)]
 fn nexo_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
-    use tauri_plugin_nexo::{AppInfo, MenuItem as NexoMenuItem, Options, QuitDecision};
+    use tauri_plugin_nexo::{AppInfo, Options, QuitDecision};
 
-    let items = hub_menu_items().iter().map(|&(id, label)| NexoMenuItem {
-        id: id.into(),
-        label: label.into(),
-        enabled: true,
-        checked: None,
-    }).collect();
+    // Registered before setup so Nexo can deliver a deferred action as soon as the app starts.
+    let items = nexo_items(*PUBLISHED_LIVE.lock().unwrap());
     let options = Options::new(
         AppInfo { id: "antena".into(), name: "Antena".into(), version: env!("CARGO_PKG_VERSION").into() },
         build_tray,
     )
-    .menu(items, dispatch_tray_action).expect("el menú de Nexo debe respetar los límites del protocolo")
+    .menu_with_results(items, nexo_action).expect("el menú de Nexo debe respetar los límites del protocolo")
     .show(show_main)
     .quit(
         |app, _reason, reply| {
@@ -962,6 +1077,9 @@ fn main() {
             .build()?;
             #[cfg(not(windows))]
             build_tray(app.handle())?;
+            // Keeps the Nexo labels in step with the stream and recording state.
+            #[cfg(windows)]
+            poll_live_state(app.handle().clone());
             let handle = app.handle().clone();
             match start_server(&handle) {
                 Ok(()) => {

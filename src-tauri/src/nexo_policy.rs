@@ -51,28 +51,67 @@ pub struct LiveState {
     pub recording: bool,
 }
 
+/// Everything the hub menu depends on: the stream and recording state and which hub windows exist.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HubState {
+    pub live: LiveState,
+    pub prompter_open: bool,
+    pub dock_open: bool,
+}
+
 // Items stay enabled while the program is disconnected: Nexo only delivers a deferred action to an
 // enabled item, and a clear failure message is better than a timeout on the Nexo side.
 #[cfg(any(windows, test))]
-pub fn hub_menu(state: LiveState) -> Vec<HubItem> {
+pub fn hub_menu(state: HubState) -> Vec<HubItem> {
     const WINDOWS: &str = "Ventanas";
     const LIVE: &str = "Directo";
     let item = |id, label, icon, group| HubItem { id, label, enabled: true, icon, group };
     let icons = [HubIcon::Open, HubIcon::Note, HubIcon::Open, HubIcon::Open];
     let mut items: Vec<HubItem> = hub_menu_items().iter().zip(icons)
-        .map(|(&(id, label), icon)| item(id, label, icon, WINDOWS))
+        .map(|(&(id, label), icon)| {
+            // Only the prompter and the dock toggle: a window that is open offers to close.
+            let label = match id {
+                "prompter" if state.prompter_open => "Cerrar el prompter",
+                "dock" if state.dock_open => "Cerrar el dock",
+                _ => label,
+            };
+            item(id, label, icon, WINDOWS)
+        })
         .collect();
-    items.push(if state.streaming {
+    items.push(if state.live.streaming {
         item("stream", "Detener directo", HubIcon::Stop, LIVE)
     } else {
         item("stream", "Iniciar directo", HubIcon::Play, LIVE)
     });
-    items.push(if state.recording {
+    items.push(if state.live.recording {
         item("record", "Detener grabación", HubIcon::Stop, LIVE)
     } else {
         item("record", "Iniciar grabación", HubIcon::Record, LIVE)
     });
     items
+}
+
+/// What a hub action does to a window. Only the prompter and the dock toggle; the panel and the
+/// browser always just open.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowToggle {
+    OpenPrompter,
+    ClosePrompter,
+    OpenDock,
+    CloseDock,
+}
+
+/// The direction follows `state`, which the caller reads from the real windows when the action runs:
+/// the label the user saw may be stale.
+#[cfg(any(windows, test))]
+pub fn window_toggle(action: &TrayAction, state: HubState) -> Option<WindowToggle> {
+    match action {
+        TrayAction::Prompter => Some(if state.prompter_open { WindowToggle::ClosePrompter } else { WindowToggle::OpenPrompter }),
+        TrayAction::Dock => Some(if state.dock_open { WindowToggle::CloseDock } else { WindowToggle::OpenDock }),
+        _ => None,
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -231,13 +270,22 @@ mod tests {
         }
     }
 
-    fn menu_rows(state: LiveState) -> Vec<(&'static str, &'static str, HubIcon, &'static str)> {
+    fn hub(streaming: bool, recording: bool, prompter_open: bool, dock_open: bool) -> HubState {
+        HubState { live: LiveState { streaming, recording }, prompter_open, dock_open }
+    }
+
+    /// Every combination of the four flags the hub menu depends on.
+    fn every_hub_state() -> Vec<HubState> {
+        (0..16u8).map(|bits| hub(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0)).collect()
+    }
+
+    fn menu_rows(state: HubState) -> Vec<(&'static str, &'static str, HubIcon, &'static str)> {
         hub_menu(state).into_iter().map(|item| (item.id, item.label, item.icon, item.group)).collect()
     }
 
     #[test]
     fn hub_menu_keeps_shipped_ids_and_adds_stream_and_record_with_icons_and_groups() {
-        assert_eq!(menu_rows(LiveState::default()), vec![
+        assert_eq!(menu_rows(HubState::default()), vec![
             ("open", "Abrir el panel", HubIcon::Open, "Ventanas"),
             ("prompter", "Abrir el prompter", HubIcon::Note, "Ventanas"),
             ("dock", "Abrir el dock", HubIcon::Open, "Ventanas"),
@@ -245,20 +293,97 @@ mod tests {
             ("stream", "Iniciar directo", HubIcon::Play, "Directo"),
             ("record", "Iniciar grabación", HubIcon::Record, "Directo"),
         ]);
-        let items = hub_menu(LiveState::default());
-        assert!(items.len() <= 20);
-        assert!(items.iter().all(|item| item.enabled && item.group.chars().count() <= 40));
-        assert!(!items.iter().any(|item| item.id == "quit"));
+        for state in every_hub_state() {
+            let items = hub_menu(state);
+            assert!(items.len() <= 20);
+            assert!(items.iter().all(|item| item.enabled && item.group.chars().count() <= 40));
+            assert!(!items.iter().any(|item| item.id == "quit"));
+            // shipped ids are never renamed, whatever the state
+            let ids: Vec<_> = items.iter().map(|item| item.id).collect();
+            assert_eq!(ids, ["open", "prompter", "dock", "browser", "stream", "record"], "{state:?}");
+        }
     }
 
     #[test]
     fn hub_menu_switches_labels_and_icons_while_streaming_or_recording() {
-        let rows = menu_rows(LiveState { streaming: true, recording: true });
+        let rows = menu_rows(hub(true, true, false, false));
         assert_eq!(rows[4], ("stream", "Detener directo", HubIcon::Stop, "Directo"));
         assert_eq!(rows[5], ("record", "Detener grabación", HubIcon::Stop, "Directo"));
-        let rows = menu_rows(LiveState { streaming: false, recording: true });
+        let rows = menu_rows(hub(false, true, false, false));
         assert_eq!(rows[4].1, "Iniciar directo");
         assert_eq!(rows[5].1, "Detener grabación");
+    }
+
+    #[test]
+    fn hub_menu_offers_to_close_only_the_window_that_is_open() {
+        let rows = menu_rows(hub(false, false, true, false));
+        assert_eq!(rows[1], ("prompter", "Cerrar el prompter", HubIcon::Note, "Ventanas"));
+        assert_eq!(rows[2], ("dock", "Abrir el dock", HubIcon::Open, "Ventanas"));
+        let rows = menu_rows(hub(false, false, false, true));
+        assert_eq!(rows[1], ("prompter", "Abrir el prompter", HubIcon::Note, "Ventanas"));
+        assert_eq!(rows[2], ("dock", "Cerrar el dock", HubIcon::Open, "Ventanas"));
+        let rows = menu_rows(hub(false, false, true, true));
+        assert_eq!(rows[1], ("prompter", "Cerrar el prompter", HubIcon::Note, "Ventanas"));
+        assert_eq!(rows[2], ("dock", "Cerrar el dock", HubIcon::Open, "Ventanas"));
+    }
+
+    #[test]
+    fn window_state_and_live_state_switch_labels_independently() {
+        for state in every_hub_state() {
+            let HubState { live: LiveState { streaming, recording }, prompter_open, dock_open } = state;
+            // `open` and `browser` never change; neither do ids, icons and groups of the toggles
+            let expected = vec![
+                ("open", "Abrir el panel", HubIcon::Open, "Ventanas"),
+                ("prompter", if prompter_open { "Cerrar el prompter" } else { "Abrir el prompter" }, HubIcon::Note, "Ventanas"),
+                ("dock", if dock_open { "Cerrar el dock" } else { "Abrir el dock" }, HubIcon::Open, "Ventanas"),
+                ("browser", "Abrir en el navegador", HubIcon::Open, "Ventanas"),
+                if streaming { ("stream", "Detener directo", HubIcon::Stop, "Directo") } else { ("stream", "Iniciar directo", HubIcon::Play, "Directo") },
+                if recording { ("record", "Detener grabación", HubIcon::Stop, "Directo") } else { ("record", "Iniciar grabación", HubIcon::Record, "Directo") },
+            ];
+            assert_eq!(menu_rows(state), expected, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn window_toggle_closes_an_open_window_and_opens_a_closed_one() {
+        let closed = HubState::default();
+        let prompter = hub(false, false, true, false);
+        let dock = hub(false, false, false, true);
+        let both = hub(false, false, true, true);
+        assert_eq!(window_toggle(&TrayAction::Prompter, closed), Some(WindowToggle::OpenPrompter));
+        assert_eq!(window_toggle(&TrayAction::Prompter, prompter), Some(WindowToggle::ClosePrompter));
+        assert_eq!(window_toggle(&TrayAction::Dock, closed), Some(WindowToggle::OpenDock));
+        assert_eq!(window_toggle(&TrayAction::Dock, dock), Some(WindowToggle::CloseDock));
+        // each window follows only its own state
+        assert_eq!(window_toggle(&TrayAction::Prompter, dock), Some(WindowToggle::OpenPrompter));
+        assert_eq!(window_toggle(&TrayAction::Dock, prompter), Some(WindowToggle::OpenDock));
+        assert_eq!(window_toggle(&TrayAction::Prompter, both), Some(WindowToggle::ClosePrompter));
+        assert_eq!(window_toggle(&TrayAction::Dock, both), Some(WindowToggle::CloseDock));
+        // and not the stream or recording state
+        let live = LiveState { streaming: true, recording: true };
+        assert_eq!(window_toggle(&TrayAction::Prompter, HubState { live, ..closed }), Some(WindowToggle::OpenPrompter));
+        assert_eq!(window_toggle(&TrayAction::Dock, HubState { live, ..dock }), Some(WindowToggle::CloseDock));
+    }
+
+    #[test]
+    fn window_toggle_is_none_for_actions_that_never_toggle_a_window() {
+        for state in every_hub_state() {
+            for action in [TrayAction::Open, TrayAction::Browser, TrayAction::Stream, TrayAction::Record, TrayAction::Quit] {
+                assert_eq!(window_toggle(&action, state), None, "{action:?} {state:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_label_offered_and_the_window_action_taken_agree() {
+        for state in every_hub_state() {
+            for item in hub_menu(state) {
+                let toggle = window_toggle(&tray_action(item.id).expect("every hub id routes"), state);
+                assert_eq!(toggle.is_some(), matches!(item.id, "prompter" | "dock"), "{} {state:?}", item.id);
+                let closes = matches!(toggle, Some(WindowToggle::ClosePrompter | WindowToggle::CloseDock));
+                assert_eq!(item.label.starts_with("Cerrar"), closes, "{} {state:?}", item.id);
+            }
+        }
     }
 
     #[test]
@@ -317,10 +442,10 @@ mod tests {
 
     #[test]
     fn only_stream_and_record_are_live_and_quit_is_never_offered() {
-        for state in [LiveState::default(), LiveState { streaming: true, recording: true }] {
+        for state in [HubState::default(), hub(true, true, true, true)] {
             for item in hub_menu(state) {
                 let action = tray_action(item.id).expect("every hub id routes");
-                assert_eq!(live_request(&action, state).is_some(), matches!(item.id, "stream" | "record"));
+                assert_eq!(live_request(&action, state.live).is_some(), matches!(item.id, "stream" | "record"));
                 assert_ne!(item.id, "quit");
             }
         }

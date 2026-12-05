@@ -1,19 +1,84 @@
 #!/usr/bin/env node
-// Copia el Node con el que ejecutas este script a src-tauri/binaries/ con el nombre que Tauri espera
-// para el sidecar (node-<target-triple>[.exe]). Así la app instalada no necesita Node en el sistema.
-//   pnpm desktop:node
+// Copia Node a src-tauri/binaries/ con el nombre que Tauri espera para el sidecar
+// (node-<target-triple>[.exe]). Así la app instalada no necesita Node en el sistema.
+//   pnpm desktop:node            copia el Node local (en CI verifica el ejecutable de Windows x64)
+//   pnpm desktop:node:universal  macOS: une los binarios oficiales arm64 y x64 de nodejs.org con lipo
 // Usa Node 24 o superior (el mismo que pide el servidor). En CI verifica el ejecutable de Windows x64
-// contra SHASUMS256.txt oficial antes de copiarlo; macOS copia el Node de setup-node sin red;
-// cualquier otra plataforma falla en CI. Fuera de CI conserva la copia local sin red.
-import { execFileSync } from 'node:child_process';
+// contra SHASUMS256.txt oficial antes de copiarlo; fuera de CI conserva la copia local sin red.
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const major = Number(process.versions.node.split('.')[0]);
 if (major < 24) { console.error(`Hace falta Node 24 o superior (tienes ${process.version}).`); process.exit(1); }
+
+const fail = message => { console.error(`✗ ${message}`); process.exit(1); };
+const run = (file, args) => new Promise((resolve, reject) => {
+  execFile(file, args, error => (error ? reject(error) : resolve()));
+});
+
+const UNIVERSAL = process.argv.includes('--universal');
+
+// Sidecar universal de macOS: une los binarios oficiales de nodejs.org (aarch64 + x86_64) con lipo.
+// Nunca usa el Node local. La base de descargas se puede apuntar a un directorio local en las pruebas.
+const DIST = (process.env.FAKE_DIST_DIR || `https://nodejs.org/dist/${process.version}`).replace(/\/$/, '');
+const UNIVERSAL_NAME = 'node-universal-apple-darwin';
+
+function expectedHash(sums, filename) {
+  const re = new RegExp(`^([0-9a-f]{64})  \\*?${filename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+  const found = sums.split(/\r?\n/).map(line => line.match(re)?.[1].toLowerCase()).filter(Boolean);
+  return found.length === 1 ? found[0] : null;
+}
+
+async function download(url, label) {
+  let res;
+  try { res = await fetch(url); }
+  catch { fail(`No se pudo descargar ${label}.`); }
+  if (!res.ok) fail(`No se pudo descargar ${label} (${res.status}).`);
+  return Buffer.from(await res.arrayBuffer());
+}
+
+async function universal() {
+  if (process.platform !== 'darwin') fail('El binario universal de Node solo se puede crear en macOS (darwin).');
+  const sums = await download(`${DIST}/SHASUMS256.txt`, `SHASUMS256.txt de Node ${process.version}`).then(b => b.toString('utf8'));
+  const tarballs = [];
+  for (const arch of ['arm64', 'x64']) {
+    const filename = `node-${process.version}-darwin-${arch}.tar.gz`;
+    const expected = expectedHash(sums, filename);
+    if (!expected) fail(`SHASUMS256.txt no contiene una única entrada válida para ${filename}.`);
+    const tarball = await download(`${DIST}/${filename}`, filename);
+    const actual = createHash('sha256').update(tarball).digest('hex');
+    if (actual !== expected) fail(`SHA-256 de ${filename} no coincide con SHASUMS256.txt.`);
+    tarballs.push({ arch, filename, tarball });
+  }
+  const dest = path.join(ROOT, 'src-tauri', 'binaries', UNIVERSAL_NAME);
+  const tmp = await mkdtemp(path.join(tmpdir(), 'antena-node-universal-'));
+  try {
+    const extracted = [];
+    for (const { arch, filename, tarball } of tarballs) {
+      const tarballPath = path.join(tmp, filename);
+      const outDir = path.join(tmp, arch);
+      await writeFile(tarballPath, tarball);
+      await mkdir(outDir, { recursive: true });
+      const root = `node-${process.version}-darwin-${arch}`;
+      try { await run('tar', ['-xzf', tarballPath, '-C', outDir, `${root}/bin/node`]); }
+      catch { fail(`No se pudo extraer bin/node de ${filename}.`); }
+      extracted.push(path.join(outDir, root, 'bin', 'node'));
+    }
+    await mkdir(path.dirname(dest), { recursive: true });
+    try { await run('/usr/bin/lipo', ['-create', '-output', dest, ...extracted]); }
+    catch { fail('No se pudo unir los binarios de Node con lipo.'); }
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+  await chmod(dest, 0o755);
+  const mb = ((await stat(dest)).size / 1048576).toFixed(0);
+  console.log(`Node ${process.version} universal copiado a ${path.relative(ROOT, dest)} (${mb} MB)`);
+}
 
 function triple() {
   try {
@@ -28,32 +93,32 @@ function triple() {
   return `${arch}-unknown-linux-gnu`;
 }
 
-const t = triple();
-const ext = process.platform === 'win32' ? '.exe' : '';
-const dest = path.join(ROOT, 'src-tauri', 'binaries', `node-${t}${ext}`);
-const fail = message => { console.error(`✗ ${message}`); process.exit(1); };
-let verified;
-const ci = process.env.CI && process.env.CI !== 'false';
-if (ci && process.platform === 'win32' && process.arch === 'x64') {
-  // La verificación de SHASUMS256.txt solo existe para Windows x64, donde el node.exe del runner
-  // coincide con el artefacto oficial. En macOS el binario viene de setup-node (no hay entrada
-  // suelta en SHASUMS): se copia sin red, como en local.
-  const filename = 'win-x64/node.exe';
-  let res;
-  try { res = await fetch(`https://nodejs.org/dist/${process.version}/SHASUMS256.txt`); }
-  catch { fail(`No se pudo descargar SHASUMS256.txt de Node ${process.version}.`); }
-  if (!res.ok) fail(`No se pudo descargar SHASUMS256.txt de Node ${process.version} (${res.status}).`);
-  const entries = (await res.text()).split(/\r?\n/).filter(line => /\s\*?win-x64\/node\.exe$/.test(line));
-  const expected = entries.length === 1 && entries[0].match(/^([0-9a-f]{64})  \*?win-x64\/node\.exe$/i)?.[1].toLowerCase();
-  if (!expected) fail(`SHASUMS256.txt no contiene una única entrada válida para ${filename}.`);
-  verified = await readFile(process.execPath);
-  const actual = createHash('sha256').update(verified).digest('hex');
-  if (actual !== expected) fail(`SHA-256 de Node ${process.version} no coincide con SHASUMS256.txt (${filename}).`);
+async function copyLocal() {
+  const t = triple();
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  const dest = path.join(ROOT, 'src-tauri', 'binaries', `node-${t}${ext}`);
+  let verified;
+  const ci = process.env.CI && process.env.CI !== 'false';
+  if (ci && process.platform === 'win32' && process.arch === 'x64') {
+    const filename = 'win-x64/node.exe';
+    let res;
+    try { res = await fetch(`https://nodejs.org/dist/${process.version}/SHASUMS256.txt`); }
+    catch { fail(`No se pudo descargar SHASUMS256.txt de Node ${process.version}.`); }
+    if (!res.ok) fail(`No se pudo descargar SHASUMS256.txt de Node ${process.version} (${res.status}).`);
+    const expected = expectedHash(await res.text(), filename);
+    if (!expected) fail(`SHASUMS256.txt no contiene una única entrada válida para ${filename}.`);
+    verified = await readFile(process.execPath);
+    const actual = createHash('sha256').update(verified).digest('hex');
+    if (actual !== expected) fail(`SHA-256 de Node ${process.version} no coincide con SHASUMS256.txt (${filename}).`);
+  }
+  else if (ci && process.platform !== 'darwin') fail('La verificación de Node en CI solo admite Windows x64 (y copia sin red en macOS).');
+  await mkdir(path.dirname(dest), { recursive: true });
+  if (verified) await writeFile(dest, verified);
+  else await copyFile(process.execPath, dest);
+  if (!ext) await chmod(dest, 0o755);
+  const mb = ((await stat(dest)).size / 1048576).toFixed(0);
+  console.log(`Node ${process.version} copiado a ${path.relative(ROOT, dest)} (${mb} MB)`);
 }
-else if (ci && process.platform !== 'darwin') fail('La verificación de Node en CI solo admite Windows x64 (y copia sin red en macOS).');
-await mkdir(path.dirname(dest), { recursive: true });
-if (verified) await writeFile(dest, verified);
-else await copyFile(process.execPath, dest);
-if (!ext) await chmod(dest, 0o755);
-const mb = ((await stat(dest)).size / 1048576).toFixed(0);
-console.log(`Node ${process.version} copiado a ${path.relative(ROOT, dest)} (${mb} MB)`);
+
+if (UNIVERSAL) await universal();
+else await copyLocal();

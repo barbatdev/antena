@@ -23,10 +23,12 @@ const run = (file, args) => new Promise((resolve, reject) => {
 
 const UNIVERSAL = process.argv.includes('--universal');
 
-// Sidecar universal de macOS: une los binarios oficiales de nodejs.org (aarch64 + x86_64) con lipo.
-// Nunca usa el Node local. La base de descargas se puede apuntar a un directorio local en las pruebas.
+// Sidecar universal de macOS: extrae los binarios oficiales de nodejs.org por arquitectura
+// (aarch64 y x86_64) a los nombres que Tauri espera; `tauri build --target
+// universal-apple-darwin` los une con lipo al empaquetar. Nunca usa el Node local.
+// La base de descargas se puede apuntar a un directorio local en las pruebas.
 const DIST = (process.env.FAKE_DIST_DIR || `https://nodejs.org/dist/${process.version}`).replace(/\/$/, '');
-const UNIVERSAL_NAME = 'node-universal-apple-darwin';
+const ARCH_TRIPLE = { arm64: 'aarch64-apple-darwin', x64: 'x86_64-apple-darwin' };
 
 function expectedHash(sums, filename) {
   const re = new RegExp(`^([0-9a-f]{64})  \\*?${filename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
@@ -55,10 +57,9 @@ async function universal() {
     if (actual !== expected) fail(`SHA-256 de ${filename} no coincide con SHASUMS256.txt.`);
     tarballs.push({ arch, filename, tarball });
   }
-  const dest = path.join(ROOT, 'src-tauri', 'binaries', UNIVERSAL_NAME);
   const tmp = await mkdtemp(path.join(tmpdir(), 'antena-node-universal-'));
   try {
-    const extracted = [];
+    const written = [];
     for (const { arch, filename, tarball } of tarballs) {
       const tarballPath = path.join(tmp, filename);
       const outDir = path.join(tmp, arch);
@@ -67,17 +68,20 @@ async function universal() {
       const root = `node-${process.version}-darwin-${arch}`;
       try { await run('tar', ['-xzf', tarballPath, '-C', outDir, `${root}/bin/node`]); }
       catch { fail(`No se pudo extraer bin/node de ${filename}.`); }
-      extracted.push(path.join(outDir, root, 'bin', 'node'));
+      // Tauri compila cada arquitectura por separado y espera el sidecar por triple;
+      // el lipo final lo hace `tauri build --target universal-apple-darwin`.
+      const dest = path.join(ROOT, 'src-tauri', 'binaries', `node-${ARCH_TRIPLE[arch]}`);
+      await mkdir(path.dirname(dest), { recursive: true });
+      await copyFile(path.join(outDir, root, 'bin', 'node'), dest);
+      await chmod(dest, 0o755);
+      written.push(dest);
     }
-    await mkdir(path.dirname(dest), { recursive: true });
-    try { await run('/usr/bin/lipo', ['-create', '-output', dest, ...extracted]); }
-    catch { fail('No se pudo unir los binarios de Node con lipo.'); }
+    void written;
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
-  await chmod(dest, 0o755);
-  const mb = ((await stat(dest)).size / 1048576).toFixed(0);
-  console.log(`Node ${process.version} universal copiado a ${path.relative(ROOT, dest)} (${mb} MB)`);
+  const mb = tarballs.map(t => (t.tarball.length / 1048576).toFixed(0)).join(' + ');
+  console.log(`Node ${process.version} universal: binarios oficiales arm64 y x64 por arquitectura en src-tauri/binaries (${mb} MB en tarballs)`);
 }
 
 function triple() {

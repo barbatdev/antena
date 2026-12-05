@@ -212,9 +212,11 @@ function universalFixture({ platform = 'darwin', status = 200, corrupt = {}, omi
     .filter(arch => !omit.includes(arch))
     .map(arch => `${corrupt[arch] ?? hashes[arch]}  node-${version}-darwin-${arch}.tar.gz`)
     .join('\n')}\n`);
-  const dest = path.join(dir, 'src-tauri', 'binaries', 'node-universal-apple-darwin');
+  const dest = path.join(dir, 'src-tauri', 'binaries', 'node-aarch64-apple-darwin');
+  const destX64 = path.join(dir, 'src-tauri', 'binaries', 'node-x86_64-apple-darwin');
   mkdirSync(path.dirname(dest), { recursive: true });
   writeFileSync(dest, 'original');
+  writeFileSync(destX64, 'original');
   const log = path.join(dir, 'requests');
   const lipoLog = path.join(dir, 'lipo');
   const preload = path.join(dir, 'preload.mjs');
@@ -252,7 +254,7 @@ globalThis.fetch = async url => {
       FAKE_EXECUTABLE: path.join(dir, 'missing-local-node'), FAKE_STATUS: String(status),
       REQUEST_LOG: log, LIPO_LOG: lipoLog },
   });
-  return { dir, dest, dist, log, lipoLog, run, distUrl: pathToFileURL(dist).href };
+  return { dir, dest, destX64, dist, log, lipoLog, run, distUrl: pathToFileURL(dist).href };
 }
 
 test('package.json expone desktop:node:universal con --universal', () => {
@@ -260,31 +262,27 @@ test('package.json expone desktop:node:universal con --universal', () => {
   assert.equal(pkg.scripts['desktop:node:universal'], 'node scripts/fetch-node.mjs --universal');
 });
 
-test('desktop:node:universal une los binarios oficiales arm64 y x64 con lipo', () => {
+test('desktop:node:universal extrae los binarios oficiales por arquitectura para Tauri', () => {
   const f = universalFixture();
   try {
     const r = f.run();
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.stderr, '');
-    assert.equal(r.stdout, `Node ${version} universal copiado a ${path.join('src-tauri', 'binaries', 'node-universal-apple-darwin')} (0 MB)\n`);
-    assert.equal(readFileSync(f.dest, 'utf8'), 'universal-node-binary');
+    assert.equal(r.stdout, `Node ${version} universal: binarios oficiales arm64 y x64 por arquitectura en src-tauri/binaries (0 + 0 MB en tarballs)\n`);
+    // Cada arquitectura queda en el nombre que `tauri build --target universal-apple-darwin` espera.
+    assert.equal(readFileSync(f.dest, 'utf8'), 'synthetic-node-arm64');
+    assert.equal(readFileSync(f.destX64, 'utf8'), 'synthetic-node-x64');
     assert.equal(statSync(f.dest).mode & 0o777, 0o755);
+    assert.equal(statSync(f.destX64).mode & 0o777, 0o755);
     assert.equal(readFileSync(f.log, 'utf8'), [
       `${f.distUrl}/SHASUMS256.txt`,
       `${f.distUrl}/node-${version}-darwin-arm64.tar.gz`,
       `${f.distUrl}/node-${version}-darwin-x64.tar.gz`,
     ].join('\n') + '\n');
-    const calls = readFileSync(f.lipoLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    assert.equal(calls.length, 1);
-    const args = calls[0];
-    assert.equal(args[0], '-create');
-    assert.equal(args[1], '-output');
-    assert.equal(args[2], f.dest);
-    const inputs = args.slice(3);
-    assert.equal(inputs.length, 2);
-    assert.ok(inputs[0].endsWith(path.join(`node-${version}-darwin-arm64`, 'bin', 'node')), inputs[0]);
-    assert.ok(inputs[1].endsWith(path.join(`node-${version}-darwin-x64`, 'bin', 'node')), inputs[1]);
-    for (const input of inputs) assert.equal(existsSync(input), false, 'el temporal se limpia');
+    // El script no llama a lipo: la unión la hace Tauri al empaquetar el universal.
+    assert.equal(existsSync(f.lipoLog), false);
+    // Nunca toca el Node local.
+    assert.equal(existsSync(path.join(f.dir, 'missing-local-node')), false);
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
 });
 

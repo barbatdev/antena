@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, realpathSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -103,4 +103,147 @@ test('desktop:node local conserva la copia sin red', () => {
     assert.equal(readFileSync(f.dest, 'utf8'), payload);
     assert.throws(() => readFileSync(f.log), { code: 'ENOENT' });
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+// Fixture del sidecar universal: tarballs sintéticos en un directorio local, sin red. El preload
+// fija darwin y sustituye fetch y lipo; tar se ejecuta de verdad para extraer bin/node.
+const ARCHS = ['arm64', 'x64'];
+function universalFixture({ platform = 'darwin', status = 200, corrupt = {}, omit = [] } = {}) {
+  // realpath: en macOS /var es un enlace a /private/var y el script resuelve rutas reales.
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'antena-node-universal-')));
+  mkdirSync(path.join(dir, 'scripts'));
+  const script = path.join(dir, 'scripts', 'fetch-node.mjs');
+  writeFileSync(script, readFileSync(SCRIPT));
+  const dist = path.join(dir, 'dist');
+  mkdirSync(dist, { recursive: true });
+  const hashes = {};
+  for (const arch of ARCHS) {
+    const name = `node-${version}-darwin-${arch}.tar.gz`;
+    const root = `node-${version}-darwin-${arch}`;
+    const tree = path.join(dir, 'trees', arch, root, 'bin');
+    mkdirSync(tree, { recursive: true });
+    writeFileSync(path.join(tree, 'node'), `synthetic-node-${arch}`);
+    execFileSync('tar', ['-czf', path.join(dist, name), '-C', path.join(dir, 'trees', arch), `${root}/bin/node`]);
+    hashes[arch] = createHash('sha256').update(readFileSync(path.join(dist, name))).digest('hex');
+  }
+  writeFileSync(path.join(dist, 'SHASUMS256.txt'), `${ARCHS
+    .filter(arch => !omit.includes(arch))
+    .map(arch => `${corrupt[arch] ?? hashes[arch]}  node-${version}-darwin-${arch}.tar.gz`)
+    .join('\n')}\n`);
+  const dest = path.join(dir, 'src-tauri', 'binaries', 'node-universal-apple-darwin');
+  mkdirSync(path.dirname(dest), { recursive: true });
+  writeFileSync(dest, 'original');
+  const log = path.join(dir, 'requests');
+  const lipoLog = path.join(dir, 'lipo');
+  const preload = path.join(dir, 'preload.mjs');
+  writeFileSync(preload, `
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import { fileURLToPath } from 'node:url';
+const realExecFile = childProcess.execFile;
+Object.defineProperty(process, 'platform', { value: process.env.FAKE_PLATFORM });
+Object.defineProperty(process, 'arch', { value: 'arm64' });
+Object.defineProperty(process, 'execPath', { value: process.env.FAKE_EXECUTABLE });
+childProcess.execFileSync = () => 'host: aarch64-apple-darwin\\n';
+childProcess.execFile = (file, args, options, callback) => {
+  if (typeof options === 'function') { callback = options; options = {}; }
+  if (file === '/usr/bin/lipo') {
+    appendFileSync(process.env.LIPO_LOG, JSON.stringify(args) + '\\n');
+    writeFileSync(args[args.indexOf('-output') + 1], 'universal-node-binary');
+    callback(null, '', '');
+    return undefined;
+  }
+  return realExecFile(file, args, options, callback);
+};
+syncBuiltinESMExports();
+globalThis.fetch = async url => {
+  appendFileSync(process.env.REQUEST_LOG, url + '\\n');
+  const status = Number(process.env.FAKE_STATUS);
+  if (status !== 200) return new Response('', { status });
+  return new Response(readFileSync(fileURLToPath(url)), { status: 200 });
+};
+`);
+  const run = () => spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, script, '--universal'], {
+    encoding: 'utf8', timeout: 120_000,
+    env: { PATH: process.env.PATH, FAKE_PLATFORM: platform, FAKE_DIST_DIR: pathToFileURL(dist).href,
+      FAKE_EXECUTABLE: path.join(dir, 'missing-local-node'), FAKE_STATUS: String(status),
+      REQUEST_LOG: log, LIPO_LOG: lipoLog },
+  });
+  return { dir, dest, dist, log, lipoLog, run, distUrl: pathToFileURL(dist).href };
+}
+
+test('package.json expone desktop:node:universal con --universal', () => {
+  const pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.scripts['desktop:node:universal'], 'node scripts/fetch-node.mjs --universal');
+});
+
+test('desktop:node:universal une los binarios oficiales arm64 y x64 con lipo', () => {
+  const f = universalFixture();
+  try {
+    const r = f.run();
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stderr, '');
+    assert.equal(r.stdout, `Node ${version} universal copiado a ${path.join('src-tauri', 'binaries', 'node-universal-apple-darwin')} (0 MB)\n`);
+    assert.equal(readFileSync(f.dest, 'utf8'), 'universal-node-binary');
+    assert.equal(statSync(f.dest).mode & 0o777, 0o755);
+    assert.equal(readFileSync(f.log, 'utf8'), [
+      `${f.distUrl}/SHASUMS256.txt`,
+      `${f.distUrl}/node-${version}-darwin-arm64.tar.gz`,
+      `${f.distUrl}/node-${version}-darwin-x64.tar.gz`,
+    ].join('\n') + '\n');
+    const calls = readFileSync(f.lipoLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(calls.length, 1);
+    const args = calls[0];
+    assert.equal(args[0], '-create');
+    assert.equal(args[1], '-output');
+    assert.equal(args[2], f.dest);
+    const inputs = args.slice(3);
+    assert.equal(inputs.length, 2);
+    assert.ok(inputs[0].endsWith(path.join(`node-${version}-darwin-arm64`, 'bin', 'node')), inputs[0]);
+    assert.ok(inputs[1].endsWith(path.join(`node-${version}-darwin-x64`, 'bin', 'node')), inputs[1]);
+    for (const input of inputs) assert.equal(existsSync(input), false, 'el temporal se limpia');
+  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+test('desktop:node:universal rechaza un sha256 que no coincide sin tocar el sidecar', () => {
+  const f = universalFixture({ corrupt: { arm64: 'f'.repeat(64) } });
+  try {
+    const r = f.run();
+    assert.equal(r.status, 1);
+    assert.equal(r.stdout, '');
+    assert.equal(r.stderr, `✗ SHA-256 de node-${version}-darwin-arm64.tar.gz no coincide con SHASUMS256.txt.\n`);
+    assert.equal(readFileSync(f.dest, 'utf8'), 'original');
+    assert.equal(existsSync(f.lipoLog), false);
+  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+test('desktop:node:universal falla fuera de macOS sin descargar nada', () => {
+  const f = universalFixture({ platform: 'win32' });
+  try {
+    const r = f.run();
+    assert.equal(r.status, 1);
+    assert.equal(r.stdout, '');
+    assert.equal(r.stderr, '✗ El binario universal de Node solo se puede crear en macOS (darwin).\n');
+    assert.equal(readFileSync(f.dest, 'utf8'), 'original');
+    assert.equal(existsSync(f.log), false);
+  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+test('desktop:node:universal falla cerrado sin entrada válida o con HTTP 503', () => {
+  const cases = [
+    { options: { omit: ['arm64'] }, error: `✗ SHASUMS256.txt no contiene una única entrada válida para node-${version}-darwin-arm64.tar.gz.\n` },
+    { options: { status: 503 }, error: `✗ No se pudo descargar SHASUMS256.txt de Node ${version} (503).\n` },
+  ];
+  for (const { options, error } of cases) {
+    const f = universalFixture(options);
+    try {
+      const r = f.run();
+      assert.equal(r.status, 1);
+      assert.equal(r.stdout, '');
+      assert.equal(r.stderr, error);
+      assert.equal(readFileSync(f.dest, 'utf8'), 'original');
+      assert.equal(existsSync(f.lipoLog), false);
+    } finally { rmSync(f.dir, { recursive: true, force: true }); }
+  }
 });

@@ -58,12 +58,18 @@ export function createHeldRecovery({ dir, maxAlertBytes, maxBatchBytes, io = fs,
   const configured = paths.resolve(dir);
   let base = null;
   const resolveBase = async () => { if (base === null) await baseAccess(); return base; };
-  // El namespace vive bajo la base validada, con su forma escrita conservada.
+  // El namespace vive bajo la base validada, con su forma escrita conservada. En Windows la
+  // base es siempre la configurada (la valida el helper de ACL, no el recorrido POSIX).
+  const staticRoot = paths.join(configured, 'held-recovery');
   let root = null;
-  const resolveRoot = async () => { await resolveBase(); if (root === null) root = paths.join(base, 'held-recovery'); return root; };
+  const resolveRoot = async () => {
+    if (win) return staticRoot;
+    if (root === null) { await resolveBase(); root = paths.join(base, 'held-recovery'); }
+    return root;
+  };
   // Solo entradas de confianza explícitas; el valor por defecto en producción es el helper real de ACL.
   // La inyección de fábrica/plataforma es para tests, nunca un sustituto del modo privado.
-  const acl = win ? windowsFactory({ base, systemRoot: windows?.systemRoot, tempDir: windows?.tempDir }) : null;
+  const acl = win ? windowsFactory({ base: configured, systemRoot: windows?.systemRoot, tempDir: windows?.tempDir }) : null;
   if (win && ['inspectNamespace', 'createNamespace', 'createBatch', 'createTemp', 'verifyDirectory', 'verifyFile'].some(key => typeof acl?.[key] !== 'function')) fail();
   const bytes = v => Buffer.byteLength(JSON.stringify(v));
   function alertValid(alert) {

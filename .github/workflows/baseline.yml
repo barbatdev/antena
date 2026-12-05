@@ -20,22 +20,12 @@ jobs:
     name: Baseline (${{ matrix.os }}, Node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    continue-on-error: ${{ matrix.experimental }}
     # Windows es obligatorio desde #83: un fallo en windows-2022 bloquea igual que en Linux.
-    # macos-14 (#241) detecta en cada PR lo que se rompe en macOS; como Windows, corre el
-    # grupo platform y sus skips están en la política de ci-baseline.mjs.
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-24.04, node: '24', experimental: false }
-          - { os: windows-2022, node: '24', experimental: false }
-          # macos-14 (#241) detecta en cada PR lo que se rompe en macOS; como Windows, corre el
-          # grupo platform. Sus skips ya están permitidos por la política de ci-baseline.mjs.
-          # Hasta que cierren las issues de seguimiento de #241 la pata macOS es informativa:
-          # no bloquea PRs. Volverla requerida es quitar experimental (y esta nota), con el
-          # mantenedor confirmando como en #83.
-          - { os: macos-14, node: '24', experimental: true }
+        os: [ubuntu-24.04, windows-2022]
+        node: ['24']
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -61,7 +51,7 @@ jobs:
           test -x /usr/bin/google-chrome
           /usr/bin/google-chrome --version
       - name: Chrome
-        if: runner.os != 'Linux'
+        if: runner.os == 'Windows'
         id: chrome
         uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce # v1.7.3
         with:
@@ -86,8 +76,8 @@ jobs:
         env:
           CHROME_PATH: ${{ runner.os == 'Linux' && '/usr/bin/google-chrome' || steps.chrome.outputs.chrome-path }}
         run: node scripts/baseline.mjs --output baseline.json --tap baseline.tap
-      - name: Baseline con cobertura (Windows y macOS)
-        if: runner.os != 'Linux'
+      - name: Baseline con cobertura (Windows)
+        if: runner.os == 'Windows'
         env:
           CHROME_PATH: ${{ runner.os == 'Linux' && '/usr/bin/google-chrome' || steps.chrome.outputs.chrome-path }}
         run: node scripts/baseline.mjs --group platform --output baseline.json --tap baseline.tap
@@ -99,6 +89,59 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: baseline-${{ matrix.os }}-node-${{ matrix.node }}
+          path: |
+            baseline.json
+            baseline.tap
+          if-no-files-found: warn
+          retention-days: 7
+
+  # macos-14 (#241): mismo grupo platform que Windows, con Chrome del runner instalado.
+  # Job separado y continue-on-error a nivel de job: la matriz obligatoria de arriba no
+  # puede volver a correr como aviso (test de #83 en test/ci-baseline.test.mjs), así que
+  # la pata macOS es informativa hasta que cierren #406 y #407; volverla requerida es
+  # fusionar este job en la matriz de arriba, con el mantenedor confirmando como en #83.
+  baseline-macos:
+    name: Baseline (macos-14, Node 24, informativa)
+    runs-on: macos-14
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: pnpm
+        run: corepack enable pnpm
+      - name: Instalar dependencias de compilación
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+        run: pnpm install --frozen-lockfile
+      - name: Compilar interfaz React
+        run: pnpm app:build
+      - name: Comprobar tipos
+        run: pnpm typecheck
+      - name: Chrome
+        id: chrome
+        uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce # v1.7.3
+        with:
+          chrome-version: stable
+          install-dependencies: true
+      - name: Baseline con cobertura (macOS)
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+        run: node scripts/baseline.mjs --group platform --output baseline.json --tap baseline.tap
+      - name: Verificar navegador y skips críticos
+        if: ${{ always() && !cancelled() }}
+        run: node scripts/ci-baseline.mjs baseline.json baseline.tap
+      - name: Conservar JSON y TAP
+        if: ${{ always() && !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: baseline-macos-14-node-24
           path: |
             baseline.json
             baseline.tap

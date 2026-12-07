@@ -188,10 +188,10 @@ test('desktop:node local conserva la copia sin red', () => {
 });
 
 // Fixture del sidecar universal: tarballs sintéticos en un directorio local, sin red. El preload
-// fija darwin y sustituye fetch y lipo; tar se ejecuta de verdad para extraer bin/node.
+// fija darwin y sustituye fetch; tar se ejecuta de verdad para extraer bin/node.
 const ARCHS = ['arm64', 'x64'];
-function universalFixture({ platform = 'darwin', status = 200, corrupt = {}, omit = [] } = {}) {
-  // realpath: en macOS /var es un enlace a /private/var y el script resuelve rutas reales.
+function universalFixture({ platform = 'darwin', status = 200, corrupt = {}, omit = [], badTar = [] } = {}) {
+  // realpath: en macOS /var es un enlace a /private/var y las aserciones comparan rutas reales.
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'antena-node-universal-')));
   mkdirSync(path.join(dir, 'scripts'));
   const script = path.join(dir, 'scripts', 'fetch-node.mjs');
@@ -202,10 +202,12 @@ function universalFixture({ platform = 'darwin', status = 200, corrupt = {}, omi
   for (const arch of ARCHS) {
     const name = `node-${version}-darwin-${arch}.tar.gz`;
     const root = `node-${version}-darwin-${arch}`;
-    const tree = path.join(dir, 'trees', arch, root, 'bin');
-    mkdirSync(tree, { recursive: true });
-    writeFileSync(path.join(tree, 'node'), `synthetic-node-${arch}`);
-    execFileSync('tar', ['-czf', path.join(dist, name), '-C', path.join(dir, 'trees', arch), `${root}/bin/node`]);
+    const tree = path.join(dir, 'trees', arch);
+    // badTar: el tarball pasa la verificación de hash pero no contiene bin/node.
+    const member = badTar.includes(arch) ? `${root}/README` : `${root}/bin/node`;
+    mkdirSync(path.join(tree, path.dirname(member)), { recursive: true });
+    writeFileSync(path.join(tree, member), `synthetic-node-${arch}`);
+    execFileSync('tar', ['-czf', path.join(dist, name), '-C', tree, member]);
     hashes[arch] = createHash('sha256').update(readFileSync(path.join(dist, name))).digest('hex');
   }
   writeFileSync(path.join(dist, 'SHASUMS256.txt'), `${ARCHS
@@ -214,11 +216,13 @@ function universalFixture({ platform = 'darwin', status = 200, corrupt = {}, omi
     .join('\n')}\n`);
   const dest = path.join(dir, 'src-tauri', 'binaries', 'node-aarch64-apple-darwin');
   const destX64 = path.join(dir, 'src-tauri', 'binaries', 'node-x86_64-apple-darwin');
+  const destStale = path.join(dir, 'src-tauri', 'binaries', 'node-universal-apple-darwin');
   mkdirSync(path.dirname(dest), { recursive: true });
   writeFileSync(dest, 'original');
   writeFileSync(destX64, 'original');
+  // Resto de la versión anterior del script, que hacía el lipo manualmente.
+  writeFileSync(destStale, 'stale-universal');
   const log = path.join(dir, 'requests');
-  const lipoLog = path.join(dir, 'lipo');
   const preload = path.join(dir, 'preload.mjs');
   writeFileSync(preload, `
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
@@ -232,12 +236,6 @@ Object.defineProperty(process, 'execPath', { value: process.env.FAKE_EXECUTABLE 
 childProcess.execFileSync = () => 'host: aarch64-apple-darwin\\n';
 childProcess.execFile = (file, args, options, callback) => {
   if (typeof options === 'function') { callback = options; options = {}; }
-  if (file === '/usr/bin/lipo') {
-    appendFileSync(process.env.LIPO_LOG, JSON.stringify(args) + '\\n');
-    writeFileSync(args[args.indexOf('-output') + 1], 'universal-node-binary');
-    callback(null, '', '');
-    return undefined;
-  }
   return realExecFile(file, args, options, callback);
 };
 syncBuiltinESMExports();
@@ -252,9 +250,9 @@ globalThis.fetch = async url => {
     encoding: 'utf8', timeout: 120_000,
     env: { PATH: process.env.PATH, FAKE_PLATFORM: platform, FAKE_DIST_DIR: pathToFileURL(dist).href,
       FAKE_EXECUTABLE: path.join(dir, 'missing-local-node'), FAKE_STATUS: String(status),
-      REQUEST_LOG: log, LIPO_LOG: lipoLog },
+      REQUEST_LOG: log },
   });
-  return { dir, dest, destX64, dist, log, lipoLog, run, distUrl: pathToFileURL(dist).href };
+  return { dir, dest, destX64, destStale, dist, log, run, distUrl: pathToFileURL(dist).href };
 }
 
 test('package.json expone desktop:node:universal con --universal', () => {
@@ -280,8 +278,9 @@ test('desktop:node:universal extrae los binarios oficiales por arquitectura para
       `${f.distUrl}/node-${version}-darwin-arm64.tar.gz`,
       `${f.distUrl}/node-${version}-darwin-x64.tar.gz`,
     ].join('\n') + '\n');
-    // El script no llama a lipo: la unión la hace Tauri al empaquetar el universal.
-    assert.equal(existsSync(f.lipoLog), false);
+    // El script no llama a lipo: la unión la hace Tauri al empaquetar el universal,
+    // y retira el sidecar universal de la versión anterior (lipo manual).
+    assert.equal(existsSync(f.destStale), false);
     // Nunca toca el Node local.
     assert.equal(existsSync(path.join(f.dir, 'missing-local-node')), false);
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
@@ -295,7 +294,21 @@ test('desktop:node:universal rechaza un sha256 que no coincide sin tocar el side
     assert.equal(r.stdout, '');
     assert.equal(r.stderr, `✗ SHA-256 de node-${version}-darwin-arm64.tar.gz no coincide con SHASUMS256.txt.\n`);
     assert.equal(readFileSync(f.dest, 'utf8'), 'original');
-    assert.equal(existsSync(f.lipoLog), false);
+    assert.equal(readFileSync(f.destX64, 'utf8'), 'original');
+  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+test('desktop:node:universal falla en la segunda arquitectura sin tocar ningún sidecar', () => {
+  const f = universalFixture({ badTar: ['x64'] });
+  try {
+    const r = f.run();
+    assert.equal(r.status, 1);
+    assert.equal(r.stdout, '');
+    assert.equal(r.stderr, `✗ No se pudo extraer bin/node de node-${version}-darwin-x64.tar.gz.\n`);
+    // Ningún sidecar cambia aunque arm64 ya se hubiera extraído bien.
+    assert.equal(readFileSync(f.dest, 'utf8'), 'original');
+    assert.equal(readFileSync(f.destX64, 'utf8'), 'original');
+    assert.equal(existsSync(f.destStale), true);
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
 });
 
@@ -324,7 +337,6 @@ test('desktop:node:universal falla cerrado sin entrada válida o con HTTP 503', 
       assert.equal(r.stdout, '');
       assert.equal(r.stderr, error);
       assert.equal(readFileSync(f.dest, 'utf8'), 'original');
-      assert.equal(existsSync(f.lipoLog), false);
     } finally { rmSync(f.dir, { recursive: true, force: true }); }
   }
 });

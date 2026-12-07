@@ -10,7 +10,7 @@
 // macOS universal, ambos binarios descargados se verifican siempre, también fuera de CI.
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,6 +25,9 @@ const run = (file, args) => new Promise((resolve, reject) => {
 });
 
 const UNIVERSAL = process.argv.includes('--universal');
+
+// Convierte un fallo en excepción para que los finally de limpieza corran antes de salir.
+function failThrow(message) { throw new Error(message); }
 
 // Sidecar universal de macOS: extrae los binarios oficiales de nodejs.org por arquitectura
 // (aarch64 y x86_64) a los nombres que Tauri espera; `tauri build --target
@@ -54,14 +57,17 @@ async function universal() {
   for (const arch of ['arm64', 'x64']) {
     const filename = `node-${process.version}-darwin-${arch}.tar.gz`;
     const expected = expectedHash(sums, filename);
-    if (!expected) fail(`SHASUMS256.txt no contiene una única entrada válida para ${filename}.`);
+    if (!expected) failThrow(`SHASUMS256.txt no contiene una única entrada válida para ${filename}.`);
     const tarball = await download(`${DIST}/${filename}`, filename);
     const actual = createHash('sha256').update(tarball).digest('hex');
-    if (actual !== expected) fail(`SHA-256 de ${filename} no coincide con SHASUMS256.txt.`);
+    if (actual !== expected) failThrow(`SHA-256 de ${filename} no coincide con SHASUMS256.txt.`);
     tarballs.push({ arch, filename, tarball });
   }
   const tmp = await mkdtemp(path.join(tmpdir(), 'antena-node-universal-'));
   try {
+    // Prepara ambos binarios en el temporal y solo al final los instala por rename:
+    // un fallo a mitad de camino no deja un par de sidecars mixto en src-tauri/binaries.
+    const staged = [];
     for (const { arch, filename, tarball } of tarballs) {
       const tarballPath = path.join(tmp, filename);
       const outDir = path.join(tmp, arch);
@@ -69,14 +75,22 @@ async function universal() {
       await mkdir(outDir, { recursive: true });
       const root = `node-${process.version}-darwin-${arch}`;
       try { await run('tar', ['-xzf', tarballPath, '-C', outDir, `${root}/bin/node`]); }
-      catch { fail(`No se pudo extraer bin/node de ${filename}.`); }
-      // Tauri compila cada arquitectura por separado y espera el sidecar por triple;
-      // el lipo final lo hace `tauri build --target universal-apple-darwin`.
-      const dest = path.join(ROOT, 'src-tauri', 'binaries', `node-${ARCH_TRIPLE[arch]}`);
-      await mkdir(path.dirname(dest), { recursive: true });
-      await copyFile(path.join(outDir, root, 'bin', 'node'), dest);
-      await chmod(dest, 0o755);
+      catch { failThrow(`No se pudo extraer bin/node de ${filename}.`); }
+      const stagedPath = path.join(tmp, `node-${ARCH_TRIPLE[arch]}`);
+      await copyFile(path.join(outDir, root, 'bin', 'node'), stagedPath);
+      await chmod(stagedPath, 0o755);
+      staged.push({ stagedPath, arch });
     }
+    const binariesDir = path.join(ROOT, 'src-tauri', 'binaries');
+    await mkdir(binariesDir, { recursive: true });
+    // Tauri compila cada arquitectura por separado y espera el sidecar por triple;
+    // el lipo final lo hace `tauri build --target universal-apple-darwin`.
+    for (const { stagedPath, arch } of staged) {
+      await rename(stagedPath, path.join(binariesDir, `node-${ARCH_TRIPLE[arch]}`));
+    }
+    // Retira el sidecar universal de la versión anterior del script (lipo manual):
+    // si quedara, `tauri build` podría unir ese resto en vez del par por arquitectura.
+    await rm(path.join(binariesDir, 'node-universal-apple-darwin'), { force: true });
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
@@ -124,5 +138,5 @@ async function copyLocal() {
   console.log(`Node ${process.version} copiado a ${path.relative(ROOT, dest)} (${mb} MB)`);
 }
 
-if (UNIVERSAL) await universal();
+if (UNIVERSAL) { try { await universal(); } catch (error) { fail(error.message); } }
 else await copyLocal();

@@ -260,6 +260,7 @@ globalThis.fetch = async url => {
 test('package.json expone desktop:node:universal con --universal', () => {
   const pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.scripts['desktop:node:universal'], 'node scripts/fetch-node.mjs --universal');
+  assert.equal(pkg.scripts['desktop:build:mac'], 'tauri build --target universal-apple-darwin');
 });
 
 test('desktop:node:universal extrae los binarios oficiales por arquitectura para Tauri', () => {

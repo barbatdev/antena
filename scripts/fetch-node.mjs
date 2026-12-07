@@ -2,9 +2,12 @@
 // Copia Node a src-tauri/binaries/ con el nombre que Tauri espera para el sidecar
 // (node-<target-triple>[.exe]). Así la app instalada no necesita Node en el sistema.
 //   pnpm desktop:node            copia el Node local (en CI verifica el ejecutable de Windows x64)
-//   pnpm desktop:node:universal  macOS: une los binarios oficiales arm64 y x64 de nodejs.org con lipo
+//   pnpm desktop:node:universal  macOS: descarga los binarios oficiales arm64 y x64 de nodejs.org
+//                                por arquitectura, con verificación de SHA-256; nunca el Node local.
+// `pnpm desktop:build:mac` une esos sidecars con lipo al empaquetar (universal-apple-darwin).
 // Usa Node 24 o superior (el mismo que pide el servidor). En CI verifica el ejecutable de Windows x64
-// contra SHASUMS256.txt oficial antes de copiarlo; fuera de CI conserva la copia local sin red.
+// contra SHASUMS256.txt oficial antes de copiarlo; fuera de CI conserva la copia local sin red. En
+// macOS universal, ambos binarios descargados se verifican siempre, también fuera de CI.
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -59,7 +62,6 @@ async function universal() {
   }
   const tmp = await mkdtemp(path.join(tmpdir(), 'antena-node-universal-'));
   try {
-    const written = [];
     for (const { arch, filename, tarball } of tarballs) {
       const tarballPath = path.join(tmp, filename);
       const outDir = path.join(tmp, arch);
@@ -74,9 +76,7 @@ async function universal() {
       await mkdir(path.dirname(dest), { recursive: true });
       await copyFile(path.join(outDir, root, 'bin', 'node'), dest);
       await chmod(dest, 0o755);
-      written.push(dest);
     }
-    void written;
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

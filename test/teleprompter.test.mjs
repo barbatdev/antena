@@ -151,3 +151,28 @@ test('createScript por encima del tope: 400 y la configuración queda intacta (s
   assert.deepEqual(store.config.teleprompter.scripts, antes, 'los guiones vivos no cambian');
   assert.deepEqual(saves, [], 'no se guarda nada');
 });
+
+test('tope de bloques por guion: hasta TELEPROMPTER_MAX_BLOCKS se guardan todos; por encima, 400 sin recortar ni guardar', async () => {
+  const { TELEPROMPTER_MAX_BLOCKS } = await import('../src/teleprompter.mjs');
+  assert.equal(TELEPROMPTER_MAX_BLOCKS, 500);
+  const saves = [];
+  const store = { config: { teleprompter: structuredClone(DEFAULT_TELEPROMPTER) }, save(what) { saves.push(what); } };
+  const T = new Teleprompter({ store });
+  const bloques = n => Array.from({ length: n }, (_, i) => ({ title: `B${i + 1}`, text: `texto ${i + 1}` }));
+
+  // 106 bloques (el caso real) y justo en el tope: no se pierde ninguno, incluido el último.
+  const { script } = T.createScript({ title: 'Largo', blocks: bloques(106) });
+  assert.equal(script.blocks.length, 106);
+  assert.equal(script.blocks.at(-1).text, 'texto 106');
+  T.updateScript(script.id, { blocks: bloques(TELEPROMPTER_MAX_BLOCKS) });
+  assert.equal(T.getScript(script.id).blocks.length, TELEPROMPTER_MAX_BLOCKS);
+
+  // Por encima del tope: error claro, nada cambia y no se guarda.
+  const antes = structuredClone(store.config.teleprompter.scripts);
+  const nSaves = saves.length;
+  const tope = err => err.status === 400 && /501 bloques/.test(err.message) && /500/.test(err.message);
+  assert.throws(() => T.createScript({ title: 'Demasiado', blocks: bloques(TELEPROMPTER_MAX_BLOCKS + 1) }), tope);
+  assert.throws(() => T.updateScript(script.id, { blocks: bloques(TELEPROMPTER_MAX_BLOCKS + 1) }), tope);
+  assert.deepEqual(store.config.teleprompter.scripts, antes, 'los guiones vivos no cambian');
+  assert.equal(saves.length, nSaves, 'no se guarda nada');
+});

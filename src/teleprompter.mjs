@@ -33,6 +33,9 @@ export const TP_LIMITS = { wpm: [60, 300], size: [14, 72], countdownSec: [0, 10]
 // configuración (src/config-schema.mjs) y por debajo del límite de cuerpo de 2e6 de readBody
 // (src/server.mjs): así un PUT de guiones nunca llega a truncarse por el cuerpo.
 export const TELEPROMPTER_SCRIPTS_MAX_BYTES = 1_000_000;
+// Tope de bloques por guion (un bloque por clic de la presentación: 100–200 en un vídeo).
+// Si se supera, crear/editar devuelven 400: nunca se recorta en silencio.
+export const TELEPROMPTER_MAX_BLOCKS = 500;
 const clamp = (v, [a, b]) => Math.min(b, Math.max(a, v));
 const uid = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const httpErr = (status, message) => Object.assign(new Error(message), { status });
@@ -73,10 +76,13 @@ export function compile(script) {
 
 function cleanScript(s = {}, prev = {}) {
   const blocks = Array.isArray(s.blocks) ? s.blocks : prev.blocks || [];
+  if (blocks.length > TELEPROMPTER_MAX_BLOCKS) {
+    throw httpErr(400, `El guion tiene ${blocks.length} bloques: el máximo es ${TELEPROMPTER_MAX_BLOCKS}`);
+  }
   return {
     id: prev.id || String(s.id || uid('g')).slice(0, 40),
     title: String(s.title ?? prev.title ?? 'Guion sin título').slice(0, 120) || 'Guion sin título',
-    blocks: blocks.slice(0, 100).map((b, i) => ({
+    blocks: blocks.map((b, i) => ({
       id: String(b?.id || uid('b')).slice(0, 40),
       title: String(b?.title ?? `Bloque ${i + 1}`).slice(0, 120),
       text: String(b?.text ?? '').slice(0, 20000),

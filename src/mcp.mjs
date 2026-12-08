@@ -258,9 +258,9 @@ tool('controlar_teleprompter', 'Maneja el teleprompter: play, pause, toggle, res
 tool('configurar_teleprompter', 'Ajustes de lectura: wpm (palabras/min, 60–300), size (tamaño del texto, 14–72), mirror (espejo), line (línea de lectura), pauseAtNotes (pararse antes de cada [nota]), countdownSec (cuenta atrás al empezar, 0–10).',
   { cambios: S.obj('{"wpm":150,"mirror":true}') }, ({ cambios }) => put('/api/teleprompter/settings', cambios), ['cambios']);
 tool('crear_guion', 'Crea un guion de teleprompter y lo deja activo. Cada bloque: { title, text }. En el texto, lo que va entre [corchetes] son notas para ti: salen en amarillo y no se leen; una línea en blanco separa párrafos.',
-  { titulo: S.str('Título del guion'), bloques: S.arr('Lista de bloques [{ "title": "Saludo", "text": "…" }]') }, ({ titulo, bloques }) => post('/api/teleprompter/scripts', { title: titulo, blocks: bloques }), ['titulo']);
+  { titulo: S.str('Título del guion'), bloques: S.arr('Lista de bloques [{ "title": "Saludo", "text": "…" }] (máximo 500; si se supera, error)') }, ({ titulo, bloques }) => post('/api/teleprompter/scripts', { title: titulo, blocks: bloques }), ['titulo']);
 tool('editar_guion', 'Sustituye el título y/o los bloques de un guion (los bloques se envían completos).',
-  { id: S.str('Id del guion'), titulo: S.str('Título nuevo'), bloques: S.arr('Lista completa de bloques [{ "title", "text" }]') }, ({ id, titulo, bloques }) => put('/api/teleprompter/scripts/' + encodeURIComponent(id), { ...(titulo !== undefined && { title: titulo }), ...(bloques !== undefined && { blocks: bloques }) }), ['id']);
+  { id: S.str('Id del guion'), titulo: S.str('Título nuevo'), bloques: S.arr('Lista completa de bloques [{ "title", "text" }] (máximo 500; si se supera, error)') }, ({ id, titulo, bloques }) => put('/api/teleprompter/scripts/' + encodeURIComponent(id), { ...(titulo !== undefined && { title: titulo }), ...(bloques !== undefined && { blocks: bloques }) }), ['id']);
 tool('elegir_guion', 'Deja activo otro guion (vuelve al principio).', { id: S.str('Id del guion') }, ({ id }) => post('/api/teleprompter/select', { id }), ['id']);
 tool('borrar_guion', 'Borra un guion del teleprompter.', { id: S.str('Id del guion') }, ({ id }) => del('/api/teleprompter/scripts/' + encodeURIComponent(id)), ['id']);
 

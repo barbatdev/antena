@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { access, copyFile, mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -67,6 +67,15 @@ test('group runner selects exactly the requested files and propagates failures',
   assert.equal(failed.status, 1);
   assert.match(failed.stdout, /FAIL_PROBE/);
   assert.equal(await readFile(f.marker, 'utf8'), 'unit\nbrowser\nplatform\n');
+});
+
+test('the runner CLI still runs when invoked through a symlinked absolute path', async t => {
+  const f = await fixture(t);
+  const link = path.join(f.dir, 'cli-link.mjs');
+  await symlink(f.cli, link);
+  const result = run(link, ['unit'], f.dir);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /unit-probe/);
 });
 
 test('group and baseline reject duplicate, unclassified and missing files before running', async t => {

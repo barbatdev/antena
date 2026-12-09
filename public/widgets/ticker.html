@@ -24,7 +24,7 @@
 <script type="module">
 import { connect, DEMO, demoState, esc, setCss } from '/widgets/widget.js';
 const run = document.getElementById('run');
-let anim, key = '';
+let anim, key = '', fontsSettled = false;
 const LATEST_TYPES = { follow: ['follow', 'ytsub'], sub: ['sub', 'resub', 'giftsub'], cheer: ['cheer'], raid: ['raid'], superchat: ['superchat', 'supersticker'], member: ['member', 'milestone', 'giftmember'] };
 function apply(s) {
   const cfg = s.widgets?.ticker || {};
@@ -51,14 +51,18 @@ function apply(s) {
     const w = run.scrollWidth / 2;
     anim = run.animate([{ transform: 'translateX(0)' }, { transform: `translateX(-${w}px)` }], { duration: w / (Number(cfg.speed) || 70) * 1000, iterations: Infinity });
   };
-  // La medición puede ocurrir antes de que la fuente real sustituya a la de reserva: la
-  // @font-face solo se descarga cuando el primer layout la usa, así que fonts.ready puede
-  // resolver trivialmente antes. Se fuerza la carga de todas las fuentes declaradas y se
-  // re-mide después; sin esto el bloque animado queda más ancho que el contenido y el bucle salta.
+  // La primera medición puede ocurrir antes de que la fuente real sustituya a la de
+  // reserva: la @font-face solo se descarga cuando el primer layout la usa, así que
+  // fonts.ready puede resolver trivialmente antes. Se fuerza la carga de todas las
+  // fuentes declaradas y se re-mide una única vez (después, la fuente ya está activa y
+  // re-medir reiniciaría el scroll en cada actualización en directo).
   requestAnimationFrame(measure);
-  if (document.fonts) Promise.all([...document.fonts].map(f => f.load().catch(() => {})))
-    .then(() => document.fonts.ready)
-    .then(() => { if (k === key) requestAnimationFrame(() => requestAnimationFrame(measure)); });
+  if (document.fonts && !fontsSettled) {
+    fontsSettled = true;
+    Promise.all([...document.fonts].map(f => f.load().catch(() => {})))
+      .then(() => document.fonts.ready)
+      .then(() => { if (k === key) requestAnimationFrame(() => requestAnimationFrame(measure)); });
+  }
 }
 connect({ widgets: s => apply(DEMO ? { ...demoState(), widgets: s.widgets } : s) });
 if (DEMO) apply(demoState());

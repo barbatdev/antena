@@ -72,7 +72,13 @@ test('group runner selects exactly the requested files and propagates failures',
 test('the runner CLI still runs when invoked through a symlinked absolute path', async t => {
   const f = await fixture(t);
   const link = path.join(f.dir, 'cli-link.mjs');
-  await symlink(f.cli, link);
+  // Convención de los fixtures de symlink/hardlink de baseline.test.mjs: sin modo
+  // desarrollador, Windows rechaza symlink sin privilegio y el ensayo se omite.
+  try { await symlink(f.cli, link); }
+  catch (err) {
+    if (err.code === 'EPERM' || err.code === 'ENOTSUP') return t.skip(`alias symlink no soportado en esta plataforma (${err.code})`);
+    throw err;
+  }
   const result = run(link, ['unit'], f.dir);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /unit-probe/);

@@ -27,7 +27,7 @@ test('Ubuntu executes the full baseline and Windows/macOS the platform baseline 
   assert.match(ubuntu, /if: runner\.os == 'Linux'/);
   assert.match(windows, /if: runner\.os == 'Windows'/);
   const macos = workflow.split(/^  baseline-macos:$/m)[1] || '';
-  assert.match(macos, /runs-on: macos-14/);
+  assert.match(macos, /runs-on: macos-15/);
   assert.match(macos, /--group platform/);
   assert.match(workflow, /node scripts\/ci-baseline\.mjs baseline\.json baseline\.tap/);
   assert.match(workflow, /name: baseline-\$\{\{ matrix\.os \}\}-node-\$\{\{ matrix\.node \}\}/);

@@ -3,7 +3,8 @@
 // para el sidecar (node-<target-triple>[.exe]). Así la app instalada no necesita Node en el sistema.
 //   pnpm desktop:node
 // Usa Node 24 o superior (el mismo que pide el servidor). En CI verifica el ejecutable de Windows x64
-// contra SHASUMS256.txt oficial antes de copiarlo; fuera de CI conserva la copia local sin red.
+// contra SHASUMS256.txt oficial antes de copiarlo; macOS copia el Node de setup-node sin red;
+// cualquier otra plataforma falla en CI. Fuera de CI conserva la copia local sin red.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
@@ -32,7 +33,8 @@ const ext = process.platform === 'win32' ? '.exe' : '';
 const dest = path.join(ROOT, 'src-tauri', 'binaries', `node-${t}${ext}`);
 const fail = message => { console.error(`✗ ${message}`); process.exit(1); };
 let verified;
-if (process.env.CI && process.env.CI !== 'false' && process.platform === 'win32' && process.arch === 'x64') {
+const ci = process.env.CI && process.env.CI !== 'false';
+if (ci && process.platform === 'win32' && process.arch === 'x64') {
   // La verificación de SHASUMS256.txt solo existe para Windows x64, donde el node.exe del runner
   // coincide con el artefacto oficial. En macOS el binario viene de setup-node (no hay entrada
   // suelta en SHASUMS): se copia sin red, como en local.
@@ -48,6 +50,7 @@ if (process.env.CI && process.env.CI !== 'false' && process.platform === 'win32'
   const actual = createHash('sha256').update(verified).digest('hex');
   if (actual !== expected) fail(`SHA-256 de Node ${process.version} no coincide con SHASUMS256.txt (${filename}).`);
 }
+else if (ci && process.platform !== 'darwin') fail('La verificación de Node en CI solo admite Windows x64 (y copia sin red en macOS).');
 await mkdir(path.dirname(dest), { recursive: true });
 if (verified) await writeFile(dest, verified);
 else await copyFile(process.execPath, dest);

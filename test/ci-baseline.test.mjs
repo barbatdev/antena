@@ -196,7 +196,8 @@ test('Los workflows reactivados no arrastran borrador y compilan la interfaz Rea
   // #83 cerrada: Windows es obligatorio, ningún job de la matriz corre como aviso. La pata
   // informativa de macOS (#241) es un job separado con continue-on-error explícito; al
   // cerrar #406/#407 se fusiona en la matriz y desaparece.
-  const baselineJob = baseline.split(/^  # macos-14/m)[0];
+  // Cortar por la clave del job (no por un comentario, que puede moverse sin avisar).
+  const baselineJob = baseline.split(/^  baseline-macos:/m)[0];
   assert.doesNotMatch(baselineJob, /continue-on-error/, 'Windows no puede volver a correr como aviso');
   for (const name of ['code-safety.yml', 'secrets-scan.yml']) {
     const text = readFileSync(new URL(name, workflows), 'utf8');

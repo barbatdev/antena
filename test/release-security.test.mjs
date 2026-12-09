@@ -63,8 +63,14 @@ function parseYaml(source) {
         pair(result, text, level);
       } else {
         assert.ok(text.startsWith('- '), `elemento YAML esperado: ${text}`);
+        const body = text.slice(2);
+        if (!/^[\w-]+:(\s|$)/.test(body)) {
+          // elemento escalar de una secuencia (p. ej. needs: en bloque): tal cual, sin clave
+          result.push(scalar(body));
+          continue;
+        }
         const item = {};
-        pair(item, text.slice(2), level + 2);
+        pair(item, body, level + 2);
         skip();
         while (i < lines.length && indent(lines[i]) === level + 2) {
           const child = lines[i++].slice(level + 2);
@@ -91,44 +97,56 @@ const step = (steps, name) => {
 
 test('release: YAML aísla build y firma en runners y permisos distintos', () => {
   const yml = workflow();
-  assert.deepEqual(Object.keys(yml.jobs), ['build', 'sign-and-release']);
-  const build = yml.jobs.build;
+  // #245: un job por plataforma (Windows y macOS) y un job de firma que los junta
+  assert.deepEqual(Object.keys(yml.jobs), ['build-windows', 'build-macos', 'sign-and-release']);
+  const win = yml.jobs['build-windows'];
+  const mac = yml.jobs['build-macos'];
   const release = yml.jobs['sign-and-release'];
   assert.deepEqual(Object.keys(yml.on), ['workflow_dispatch']);
   assert.equal(yml.on.workflow_dispatch.inputs.version.required, true);
-  assert.equal(build['runs-on'], 'windows-2022');
+  assert.equal(win['runs-on'], 'windows-2022');
+  assert.equal(mac['runs-on'], 'macos-15');
   assert.equal(release['runs-on'], 'windows-2022');
-  assert.equal(build.environment, undefined);
-  assert.equal(build.permissions.contents, 'read');
-  assert.equal(release.needs, 'build');
+  for (const build of [win, mac]) {
+    assert.equal(build.environment, undefined);
+    assert.equal(build.permissions.contents, 'read');
+    assert.deepEqual(build.env, { VERSION: '${{ inputs.version }}' });
+    assert.equal(build.steps[0].name, 'Solo desde main');
+    assert.equal(build.steps[0].if, "github.ref != 'refs/heads/main'");
+  }
+  assert.deepEqual(release.needs, ['build-windows', 'build-macos']);
   assert.equal(release.environment, 'PROD-release');
   assert.equal(release.permissions.contents, 'write');
   assert.deepEqual(release.env, { VERSION: '${{ inputs.version }}' });
   assert.deepEqual(release.steps.map(s => s.name), [
     'Node', 'La release sigue sin existir', 'Descargar el instalador sin firmar',
-    'Localizar el instalador para firma', 'Preparar signer verificado',
+    'Descargar la app de macOS sin firmar', 'Localizar el instalador para firma',
+    'Localizar la app de macOS para firma', 'Preparar signer verificado',
     'Secreto de firma del updater', 'Firmar el instalador', 'Comprobar firma del updater',
-    'Manifiesto del updater (latest.json)', 'Conservar el instalador', 'Borrador de release',
+    'Firmar el actualizador de macOS', 'Comprobar la firma del actualizador de macOS',
+    'Manifiesto del updater (latest.json)', 'Conservar los instaladores', 'Borrador de release',
   ]);
   assert.deepEqual(release.steps.filter(s => s.uses).map(s => s.uses), [
     'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020',
-    'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093',
+    'actions/download-artifact@d3f86a106f0bac45b974a628896c90dbdf5c8093',
+    'actions/download-artifact@d3f86a106f0bac45b974a628896c90dbdf5c8093',
     'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02',
   ]);
-  assert.doesNotMatch(JSON.stringify(build), /TAURI_SIGNING_PRIVATE_KEY|secrets\./);
-  for (const env of [yml.env, build.env, release.env]) {
+  for (const build of [win, mac]) {
+    assert.doesNotMatch(JSON.stringify(build), /TAURI_SIGNING_PRIVATE_KEY|secrets\./);
+  }
+  for (const env of [yml.env, win.env, mac.env, release.env]) {
     assert.ok(!Object.keys(env || {}).some(k => /^TAURI_SIGNING_PRIVATE_KEY/.test(k)), 'sin secretos heredados');
   }
-  assert.equal(build.steps[0].name, 'Solo desde main');
-  assert.equal(build.steps[0].if, "github.ref != 'refs/heads/main'");
-  assert.match(step(build.steps, 'Node').with['node-version'], /^\d+\.\d+\.\d+$/);
-  assert.equal(step(build.steps, 'Node empaquetado con la app').env.CI, 'true');
-  const panel = step(build.steps, 'Compilar el panel');
-  const compile = step(build.steps, 'Compilar el instalador');
+  for (const build of [win, mac]) assert.match(step(build.steps, 'Node').with['node-version'], /^\d+\.\d+\.\d+$/);
+  // el job de Windows no cambia: mismo panel, misma compilación con la clave fuera del build
+  assert.equal(step(win.steps, 'Node empaquetado con la app').env.CI, 'true');
+  const panel = step(win.steps, 'Compilar el panel');
+  const compile = step(win.steps, 'Compilar el instalador');
   assert.equal(panel.run, 'pnpm app:build');
   assert.equal(compile.run, `pnpm exec tauri build --config '{"build":{"beforeBuildCommand":null},"bundle":{"createUpdaterArtifacts":false}}' -- --locked`);
-  assert.ok(build.steps.indexOf(panel) < build.steps.indexOf(compile));
-  const upload = step(build.steps, 'Conservar el instalador sin firmar');
+  assert.ok(win.steps.indexOf(panel) < win.steps.indexOf(compile));
+  const upload = step(win.steps, 'Conservar el instalador sin firmar');
   assert.equal(upload.with.name, 'antena-windows-unsigned');
   assert.match(upload.with.path, /\$\{\{ steps\.unsigned\.outputs\.path \}\}/);
   assert.match(upload.with.path, /docs\/releases\/v\$\{\{ inputs\.version \}\}\.md/);
@@ -136,7 +154,7 @@ test('release: YAML aísla build y firma en runners y permisos distintos', () =>
   const download = step(release.steps, 'Descargar el instalador sin firmar');
   assert.equal(download.with.name, upload.with.name);
   assert.equal(download.with.path, '${{ runner.temp }}/antena-unsigned');
-  assert.equal(step(release.steps, 'Conservar el instalador').with.name, 'antena-windows-installer');
+  assert.equal(step(release.steps, 'Conservar los instaladores').with.name, 'antena-release-files');
   assert.ok(!release.steps.some(s => /actions\/checkout@/.test(s.uses || '')), 'sin checkout en la firma');
   for (const s of release.steps) {
     assert.doesNotMatch(s.run || '', /\b(?:pnpm|npm|npx|cargo)\b/, `sin paquetes del repo en «${s.name}»`);
@@ -144,10 +162,11 @@ test('release: YAML aísla build y firma en runners y permisos distintos', () =>
     assert.doesNotMatch(s.run || '', /\b(?:GITHUB_ENV|GITHUB_PATH|NODE_OPTIONS|BASH_ENV)\b/, `sin contaminar el entorno en «${s.name}»`);
     const usesKey = Object.keys(s.env || {}).some(k => /^TAURI_SIGNING_PRIVATE_KEY/.test(k));
     if (usesKey || JSON.stringify(s).includes('secrets.TAURI_SIGNING_PRIVATE_KEY')) {
-      assert.ok(['Secreto de firma del updater', 'Firmar el instalador'].includes(s.name), s.name);
+      assert.ok(['Secreto de firma del updater', 'Firmar el instalador', 'Firmar el actualizador de macOS'].includes(s.name), s.name);
     }
   }
-  for (const guard of [step(build.steps, 'La release no existe todavía'), step(release.steps, 'La release sigue sin existir')]) {
+  const guards = [step(win.steps, 'La release no existe todavía'), step(mac.steps, 'La release no existe todavía'), step(release.steps, 'La release sigue sin existir')];
+  for (const guard of guards) {
     assert.match(guard.run, /gh release view "v\$VERSION"/);
     assert.match(guard.run, /git ls-remote --exit-code --tags/);
     assert.match(guard.run, /refs\/tags\/v\$VERSION/);
@@ -158,7 +177,11 @@ test('release: YAML aísla build y firma en runners y permisos distintos', () =>
 
 test('release: las guardas rechazan releases y tags existentes y fallan cerradas ante errores', () => {
   const yml = workflow();
-  const guards = [step(yml.jobs.build.steps, 'La release no existe todavía'), step(yml.jobs['sign-and-release'].steps, 'La release sigue sin existir')];
+  const guards = [
+    step(yml.jobs['build-windows'].steps, 'La release no existe todavía'),
+    step(yml.jobs['build-macos'].steps, 'La release no existe todavía'),
+    step(yml.jobs['sign-and-release'].steps, 'La release sigue sin existir'),
+  ];
   const bash = process.platform === 'win32' ? path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'bin', 'bash.exe') : '/bin/bash';
   const dir = mkdtempSync(path.join(tmpdir(), 'antena-release-guard-'));
   const calls = path.join(dir, 'git-calls');
@@ -206,6 +229,8 @@ test('release: el signer independiente está fijado al CLI y a las integridades 
   const locate = step(steps, 'Localizar el instalador para firma');
   const sign = step(steps, 'Firmar el instalador');
   const check = step(steps, 'Comprobar firma del updater');
+  const signMac = step(steps, 'Firmar el actualizador de macOS');
+  const checkMac = step(steps, 'Comprobar la firma del actualizador de macOS');
   const manifest = step(steps, 'Manifiesto del updater (latest.json)');
   assert.equal(sign.shell, 'bash');
   assert.deepEqual(sign.env, {
@@ -216,11 +241,76 @@ test('release: el signer independiente está fijado al CLI y a las integridades 
   assert.equal(sign.run, 'node "$RUNNER_TEMP/tauri-signer/node_modules/@tauri-apps/cli/tauri.js" signer sign --app-version "$VERSION" "$EXE"');
   assert.equal(check.env.EXE, '${{ steps.exe.outputs.path }}');
   assert.match(check.run, /test -s "\$EXE\.sig"/);
+  // macOS usa la misma clave minisign (el .sig del .app.tar.gz), no la firma de Apple (#244)
+  assert.deepEqual(signMac.env, {
+    TAURI_SIGNING_PRIVATE_KEY: '${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}',
+    TAURI_SIGNING_PRIVATE_KEY_PASSWORD: '${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}',
+    TGZ: '${{ steps.mac.outputs.tgz }}',
+  });
+  assert.equal(signMac.run, 'node "$RUNNER_TEMP/tauri-signer/node_modules/@tauri-apps/cli/tauri.js" signer sign --app-version "$VERSION" "$TGZ"');
+  assert.equal(checkMac.env.TGZ, '${{ steps.mac.outputs.tgz }}');
+  assert.match(checkMac.run, /test -s "\$TGZ\.sig"/);
   assert.ok(steps.indexOf(prepare) < steps.indexOf(sign));
   assert.ok(steps.indexOf(locate) < steps.indexOf(sign));
   assert.ok(steps.indexOf(sign) < steps.indexOf(check));
-  assert.ok(steps.indexOf(check) < steps.indexOf(manifest));
+  assert.ok(steps.indexOf(check) < steps.indexOf(signMac) && steps.indexOf(signMac) < steps.indexOf(checkMac), 'la firma de macOS va tras la de Windows');
+  assert.ok(steps.indexOf(checkMac) < steps.indexOf(manifest));
   assert.match(manifest.run, /readFileSync\(`\$\{EXE\}\.sig`, 'utf8'\)/);
+  assert.match(manifest.run, /readFileSync\(`\$\{TGZ\}\.sig`, 'utf8'\)/);
+});
+
+test('release: el job de macOS compila la app universal y empaqueta el .app.tar.gz del actualizador', () => {
+  const mac = workflow().jobs['build-macos'];
+  const rust = step(mac.steps, 'Targets de Rust universales');
+  const node = step(mac.steps, 'Node empaquetado con la app');
+  const build = step(mac.steps, 'Compilar la app y el dmg de macOS');
+  assert.equal(rust.run, 'rustup target add aarch64-apple-darwin x86_64-apple-darwin');
+  assert.ok(mac.steps.indexOf(rust) < mac.steps.indexOf(build), 'los targets universales se instalan antes de compilar');
+  assert.equal(node.run, 'pnpm desktop:node:universal');
+  assert.equal(node.env.CI, 'true');
+  assert.equal(build.run, 'pnpm desktop:build:mac');
+  assert.ok(mac.steps.indexOf(node) < mac.steps.indexOf(build));
+  const locate = step(mac.steps, 'Localizar la app y el dmg');
+  assert.match(locate.run, /bundle\/macos\/antena\.app/);
+  assert.match(locate.run, /antena_"\$VERSION"_universal\.dmg/);
+  assert.match(locate.run, /test -d "\$app"/);
+  assert.match(locate.run, /test -f "\$dmg"/);
+  const tgz = step(mac.steps, 'Empaquetar el actualizador (.app.tar.gz)');
+  // como el bundler de Tauri: el .app en la raíz del tar.gz y sin metadatos de macOS (entradas ._)
+  assert.equal(tgz.env.APP, '${{ steps.mac.outputs.app }}');
+  assert.match(tgz.run, /COPYFILE_DISABLE=1 tar --no-mac-metadata -czf antena\.app\.tar\.gz antena\.app/);
+  assert.match(tgz.run, /test -s antena\.app\.tar\.gz/);
+  const upload = step(mac.steps, 'Conservar la app de macOS sin firmar');
+  assert.equal(upload.with.name, 'antena-macos-unsigned');
+  assert.match(upload.with.path, /\$\{\{ steps\.mac\.outputs\.app \}\}\.tar\.gz/);
+  assert.match(upload.with.path, /\$\{\{ steps\.mac\.outputs\.dmg \}\}/);
+  assert.equal(upload.with['if-no-files-found'], 'error');
+  assert.equal(upload.with['retention-days'], '14');
+  // la firma de Apple (#244) queda fuera: ni secretos ni notarización en el job de macOS
+  assert.doesNotMatch(JSON.stringify(mac), /secrets\.|APPLE_/);
+});
+
+test('release: el borrador junta Windows y macOS y latest.json lleva las tres plataformas', () => {
+  const release = workflow().jobs['sign-and-release'];
+  const download = step(release.steps, 'Descargar la app de macOS sin firmar');
+  assert.equal(download.with.name, 'antena-macos-unsigned');
+  assert.equal(download.with.path, '${{ runner.temp }}/antena-macos');
+  const locate = step(release.steps, 'Localizar la app de macOS para firma');
+  assert.match(locate.run, /antena-macos\/macos\/antena\.app\.tar\.gz/);
+  assert.match(locate.run, /antena_"\$VERSION"_universal\.dmg/);
+  const manifest = step(release.steps, 'Manifiesto del updater (latest.json)');
+  assert.match(manifest.run, /'windows-x86_64'/);
+  assert.match(manifest.run, /'darwin-aarch64': darwin/);
+  assert.match(manifest.run, /'darwin-x86_64': darwin/, 'el .app.tar.gz universal sirve a las dos arquitecturas');
+  const borrador = step(release.steps, 'Borrador de release');
+  assert.match(borrador.run, /gh release create "v\$VERSION" "\$EXE" "\$EXE\.sig" "\$DMG" "\$TGZ" "\$TGZ\.sig" latest\.json/);
+  assert.match(borrador.run, /--draft/);
+  assert.deepEqual(borrador.env, {
+    GH_TOKEN: '${{ github.token }}',
+    EXE: '${{ steps.exe.outputs.path }}',
+    TGZ: '${{ steps.mac.outputs.tgz }}',
+    DMG: '${{ steps.mac.outputs.dmg }}',
+  });
 });
 
 function signerFixture(mode) {

@@ -93,6 +93,88 @@ test('desktop:node en CI rechaza SHASUMS sin entrada única válida y un HTTP 50
   }
 });
 
+test('desktop:node en CI de macOS copia el ejecutable del runner sin SHASUMS', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'antena-node-sidecar-macos-'));
+  try {
+    mkdirSync(path.join(dir, 'scripts'));
+    writeFileSync(path.join(dir, 'scripts', 'fetch-node.mjs'), readFileSync(SCRIPT));
+    const executable = path.join(dir, 'node');
+    writeFileSync(executable, payload);
+    const dest = path.join(dir, 'src-tauri', 'binaries', 'node-aarch64-apple-darwin');
+    mkdirSync(path.dirname(dest), { recursive: true });
+    writeFileSync(dest, 'original');
+    const log = path.join(dir, 'requests');
+    const preload = path.join(dir, 'preload.mjs');
+    writeFileSync(preload, `
+import { appendFileSync } from 'node:fs';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+Object.defineProperty(process, 'platform', { value: 'darwin' });
+Object.defineProperty(process, 'arch', { value: 'arm64' });
+Object.defineProperty(process, 'execPath', { value: process.env.FAKE_EXECUTABLE });
+childProcess.execFileSync = () => 'host: aarch64-apple-darwin\\n';
+syncBuiltinESMExports();
+globalThis.fetch = async url => {
+  appendFileSync(process.env.REQUEST_LOG, url + '\\n');
+  return new Response('', { status: 200 });
+};
+`);
+    const r = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, path.join(dir, 'scripts', 'fetch-node.mjs')], {
+      encoding: 'utf8', timeout: 60_000,
+      env: { PATH: process.env.PATH, CI: 'true', FAKE_EXECUTABLE: executable, REQUEST_LOG: log },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stderr, '');
+    assert.equal(r.stdout, `Node ${version} copiado a ${path.join('src-tauri', 'binaries', 'node-aarch64-apple-darwin')} (0 MB)\n`);
+    assert.equal(readFileSync(dest, 'utf8'), payload);
+    assert.throws(() => readFileSync(log), { code: 'ENOENT' }, 'no SHASUMS download on macOS CI');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('desktop:node en CI solo admite Windows x64 y macOS: el resto falla sin copiar', () => {
+  const cases = [
+    { platform: 'linux', arch: 'x64', host: 'x86_64-unknown-linux-gnu', dest: 'node-x86_64-unknown-linux-gnu' },
+    { platform: 'win32', arch: 'arm64', host: 'aarch64-pc-windows-msvc', dest: 'node-aarch64-pc-windows-msvc.exe' },
+  ];
+  for (const c of cases) {
+    const dir = mkdtempSync(path.join(tmpdir(), 'antena-node-sidecar-ci-guard-'));
+    try {
+      mkdirSync(path.join(dir, 'scripts'));
+      writeFileSync(path.join(dir, 'scripts', 'fetch-node.mjs'), readFileSync(SCRIPT));
+      const executable = path.join(dir, 'node-fake');
+      writeFileSync(executable, payload);
+      const dest = path.join(dir, 'src-tauri', 'binaries', c.dest);
+      mkdirSync(path.dirname(dest), { recursive: true });
+      writeFileSync(dest, 'original');
+      const log = path.join(dir, 'requests');
+      const preload = path.join(dir, 'preload.mjs');
+      writeFileSync(preload, `
+import { appendFileSync } from 'node:fs';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+Object.defineProperty(process, 'platform', { value: '${c.platform}' });
+Object.defineProperty(process, 'arch', { value: '${c.arch}' });
+Object.defineProperty(process, 'execPath', { value: process.env.FAKE_EXECUTABLE });
+childProcess.execFileSync = () => 'host: ${c.host}\\n';
+syncBuiltinESMExports();
+globalThis.fetch = async url => {
+  appendFileSync(process.env.REQUEST_LOG, url + '\\n');
+  return new Response('', { status: 200 });
+};
+`);
+      const r = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, path.join(dir, 'scripts', 'fetch-node.mjs')], {
+        encoding: 'utf8', timeout: 60_000,
+        env: { PATH: process.env.PATH, CI: 'true', FAKE_EXECUTABLE: executable, REQUEST_LOG: log },
+      });
+      assert.equal(r.status, 1, `${c.platform}/${c.arch}: ${r.stdout}${r.stderr}`);
+      assert.equal(r.stdout, '');
+      assert.equal(r.stderr, '✗ La verificación de Node en CI solo admite Windows x64 (y copia sin red en macOS).\n');
+      assert.equal(readFileSync(dest, 'utf8'), 'original', 'el sidecar no cambia');
+      assert.throws(() => readFileSync(log), { code: 'ENOENT' }, 'sin descargas');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
 test('desktop:node local conserva la copia sin red', () => {
   const f = fixture({ ci: false });
   try {

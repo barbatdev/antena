@@ -5,6 +5,8 @@ import { readFile } from 'node:fs/promises';
 test('baseline comprueba tipos después de compilar y antes de los tests en ambos sistemas', async () => {
   const workflow = await readFile(new URL('../.github/workflows/baseline.yml', import.meta.url), 'utf8');
   assert.match(workflow, /os:\s*\[ubuntu-24\.04,\s*windows-2022\]/);
+  // El job informativo de macOS (#241) corre el grupo platform con su propio Chrome.
+  assert.match(workflow, /^  baseline-macos:$/m);
   const steps = workflow.split(/^ {6}- name: /m).slice(1);
   const index = command => steps.findIndex(step => new RegExp(`^ {8}run: ${command}$`, 'm').test(step));
   const install = index('pnpm install --frozen-lockfile');
@@ -15,7 +17,7 @@ test('baseline comprueba tipos después de compilar y antes de los tests en ambo
   assert.doesNotMatch(steps[typecheck], /^ {8}(?:if|continue-on-error):/m, 'un fallo de tipos debe parar el job en ambos sistemas');
 });
 
-test('Ubuntu executes the full baseline and Windows the platform baseline without renaming checks', async () => {
+test('Ubuntu executes the full baseline and Windows/macOS the platform baseline without renaming checks', async () => {
   const workflow = await readFile(new URL('../.github/workflows/baseline.yml', import.meta.url), 'utf8');
   assert.match(workflow, /name: Baseline \(\$\{\{ matrix\.os \}\}, Node \$\{\{ matrix\.node \}\}\)/);
   const steps = workflow.split(/^ {6}- name: /m).slice(1);
@@ -24,6 +26,9 @@ test('Ubuntu executes the full baseline and Windows the platform baseline withou
   assert.ok(ubuntu && windows);
   assert.match(ubuntu, /if: runner\.os == 'Linux'/);
   assert.match(windows, /if: runner\.os == 'Windows'/);
+  const macos = workflow.split(/^  baseline-macos:$/m)[1] || '';
+  assert.match(macos, /runs-on: macos-15/);
+  assert.match(macos, /--group platform/);
   assert.match(workflow, /node scripts\/ci-baseline\.mjs baseline\.json baseline\.tap/);
   assert.match(workflow, /name: baseline-\$\{\{ matrix\.os \}\}-node-\$\{\{ matrix\.node \}\}/);
 });

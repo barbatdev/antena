@@ -94,3 +94,57 @@ jobs:
             baseline.tap
           if-no-files-found: warn
           retention-days: 7
+
+  # macos-15 (#241): mismo grupo platform que Windows, con Chrome del runner instalado.
+  # (macos-14 dejó de existir en runners alojados: 'configuration not supported'.)
+  # Job separado que corre como aviso a nivel de job: la matriz obligatoria de arriba no
+  # puede volver a correr como aviso (test de #83 en test/ci-baseline.test.mjs), así que
+  # la pata macOS es informativa hasta que cierren #406 y #407; volverla requerida es
+  # fusionar este job en la matriz de arriba, con el mantenedor confirmando como en #83.
+  baseline-macos:
+    name: Baseline (macos-15, Node 24, informativa)
+    runs-on: macos-15
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: pnpm
+        run: corepack enable pnpm
+      - name: Instalar dependencias de compilación
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+        run: pnpm install --frozen-lockfile
+      - name: Compilar interfaz React
+        run: pnpm app:build
+      - name: Comprobar tipos
+        run: pnpm typecheck
+      - name: Chrome
+        id: chrome
+        uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce # v1.7.3
+        with:
+          chrome-version: stable
+          install-dependencies: true
+      - name: Baseline con cobertura (macOS)
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+        run: node scripts/baseline.mjs --group platform --output baseline.json --tap baseline.tap
+      - name: Verificar navegador y skips críticos
+        if: ${{ always() && !cancelled() }}
+        run: node scripts/ci-baseline.mjs baseline.json baseline.tap
+      - name: Conservar JSON y TAP
+        if: ${{ always() && !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: baseline-macos-15-node-24
+          path: |
+            baseline.json
+            baseline.tap
+          if-no-files-found: warn
+          retention-days: 7

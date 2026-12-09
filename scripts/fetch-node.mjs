@@ -6,12 +6,14 @@
 //                                por arquitectura, con verificación de SHA-256; nunca el Node local.
 // `pnpm desktop:build:mac` une esos sidecars con lipo al empaquetar (universal-apple-darwin).
 // Usa Node 24 o superior (el mismo que pide el servidor). En CI verifica el ejecutable de Windows x64
-// contra SHASUMS256.txt oficial antes de copiarlo; fuera de CI conserva la copia local sin red. En
+// contra SHASUMS256.txt oficial antes de copiarlo; macOS copia el Node de setup-node sin red;
+// cualquier otra plataforma falla en CI. Fuera de CI conserva la copia local sin red. En
 // macOS universal, ambos binarios descargados se verifican siempre, también fuera de CI.
+// ANTENA_NODE_DIST apunta las descargas universales a otro origen (p. ej. un directorio
+// file:// con los tarballs y SHASUMS256.txt) para pruebas; por defecto, nodejs.org.
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -32,8 +34,8 @@ function failThrow(message) { throw new Error(message); }
 // Sidecar universal de macOS: extrae los binarios oficiales de nodejs.org por arquitectura
 // (aarch64 y x86_64) a los nombres que Tauri espera; `tauri build --target
 // universal-apple-darwin` los une con lipo al empaquetar. Nunca usa el Node local.
-// La base de descargas se puede apuntar a un directorio local en las pruebas.
-const DIST = (process.env.FAKE_DIST_DIR || `https://nodejs.org/dist/${process.version}`).replace(/\/$/, '');
+// La base de descargas se puede apuntar a un directorio local en las pruebas (ANTENA_NODE_DIST).
+const DIST = (process.env.ANTENA_NODE_DIST || `https://nodejs.org/dist/${process.version}`).replace(/\/$/, '');
 const ARCH_TRIPLE = { arm64: 'aarch64-apple-darwin', x64: 'x86_64-apple-darwin' };
 
 function expectedHash(sums, filename) {
@@ -63,7 +65,11 @@ async function universal() {
     if (actual !== expected) failThrow(`SHA-256 de ${filename} no coincide con SHASUMS256.txt.`);
     tarballs.push({ arch, filename, tarball });
   }
-  const tmp = await mkdtemp(path.join(tmpdir(), 'antena-node-universal-'));
+  const binariesDir = path.join(ROOT, 'src-tauri', 'binaries');
+  await mkdir(binariesDir, { recursive: true });
+  // El temporal vive dentro de src-tauri/binaries (mismo volumen): un rename desde
+  // os.tmpdir() fallaría con EXDEV si el repositorio está en otro disco.
+  const tmp = await mkdtemp(path.join(binariesDir, '.node-universal-'));
   try {
     // Prepara ambos binarios en el temporal y solo al final los instala por rename:
     // un fallo a mitad de camino no deja un par de sidecars mixto en src-tauri/binaries.
@@ -81,12 +87,18 @@ async function universal() {
       await chmod(stagedPath, 0o755);
       staged.push({ stagedPath, arch });
     }
-    const binariesDir = path.join(ROOT, 'src-tauri', 'binaries');
-    await mkdir(binariesDir, { recursive: true });
     // Tauri compila cada arquitectura por separado y espera el sidecar por triple;
     // el lipo final lo hace `tauri build --target universal-apple-darwin`.
-    for (const { stagedPath, arch } of staged) {
-      await rename(stagedPath, path.join(binariesDir, `node-${ARCH_TRIPLE[arch]}`));
+    // El par se instala junto o no se instala: si algo falla a mitad, se retiran ambos.
+    const dests = staged.map(({ arch }) => path.join(binariesDir, `node-${ARCH_TRIPLE[arch]}`));
+    try {
+      for (const { stagedPath, arch } of staged) {
+        await rename(stagedPath, path.join(binariesDir, `node-${ARCH_TRIPLE[arch]}`));
+      }
+      for (const dest of dests) await stat(dest);
+    } catch (error) {
+      await Promise.all(dests.map(dest => rm(dest, { force: true })));
+      throw error;
     }
     // Retira el sidecar universal de la versión anterior del script (lipo manual):
     // si quedara, `tauri build` podría unir ese resto en vez del par por arquitectura.

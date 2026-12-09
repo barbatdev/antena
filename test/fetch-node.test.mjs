@@ -248,7 +248,7 @@ globalThis.fetch = async url => {
 `);
   const run = () => spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, script, '--universal'], {
     encoding: 'utf8', timeout: 120_000,
-    env: { PATH: process.env.PATH, FAKE_PLATFORM: platform, FAKE_DIST_DIR: pathToFileURL(dist).href,
+    env: { PATH: process.env.PATH, FAKE_PLATFORM: platform, ANTENA_NODE_DIST: pathToFileURL(dist).href,
       FAKE_EXECUTABLE: path.join(dir, 'missing-local-node'), FAKE_STATUS: String(status),
       REQUEST_LOG: log },
   });
@@ -258,7 +258,7 @@ globalThis.fetch = async url => {
 test('package.json expone desktop:node:universal con --universal', () => {
   const pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.scripts['desktop:node:universal'], 'node scripts/fetch-node.mjs --universal');
-  assert.equal(pkg.scripts['desktop:build:mac'], 'tauri build --target universal-apple-darwin');
+  assert.equal(pkg.scripts['desktop:build:mac'], 'tauri build --target universal-apple-darwin --bundles app,dmg');
 });
 
 test('desktop:node:universal extrae los binarios oficiales por arquitectura para Tauri', () => {
@@ -271,8 +271,11 @@ test('desktop:node:universal extrae los binarios oficiales por arquitectura para
     // Cada arquitectura queda en el nombre que `tauri build --target universal-apple-darwin` espera.
     assert.equal(readFileSync(f.dest, 'utf8'), 'synthetic-node-arm64');
     assert.equal(readFileSync(f.destX64, 'utf8'), 'synthetic-node-x64');
-    assert.equal(statSync(f.dest).mode & 0o777, 0o755);
-    assert.equal(statSync(f.destX64).mode & 0o777, 0o755);
+    // El preload simula darwin, pero el FS es el real: en Windows chmod no da modos POSIX.
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(f.dest).mode & 0o777, 0o755);
+      assert.equal(statSync(f.destX64).mode & 0o777, 0o755);
+    }
     assert.equal(readFileSync(f.log, 'utf8'), [
       `${f.distUrl}/SHASUMS256.txt`,
       `${f.distUrl}/node-${version}-darwin-arm64.tar.gz`,

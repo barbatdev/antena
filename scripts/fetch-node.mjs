@@ -4,7 +4,8 @@
 //   pnpm desktop:node            copia el Node local (en CI verifica el ejecutable de Windows x64)
 //   pnpm desktop:node:universal  macOS: descarga los binarios oficiales arm64 y x64 de nodejs.org
 //                                por arquitectura, con verificación de SHA-256; nunca el Node local.
-// `pnpm desktop:build:mac` une esos sidecars con lipo al empaquetar (universal-apple-darwin).
+// Este script también crea node-universal-apple-darwin con lipo: el bundler de Tauri exige ese
+// sidecar universal (no une los por-arquitectura), además del par que usa cada compilación.
 // Usa Node 24 o superior (el mismo que pide el servidor). En CI verifica el ejecutable de Windows x64
 // contra SHASUMS256.txt oficial antes de copiarlo; macOS copia el Node de setup-node sin red;
 // cualquier otra plataforma falla en CI. Fuera de CI conserva la copia local sin red. En
@@ -32,8 +33,8 @@ const UNIVERSAL = process.argv.includes('--universal');
 function failThrow(message) { throw new Error(message); }
 
 // Sidecar universal de macOS: extrae los binarios oficiales de nodejs.org por arquitectura
-// (aarch64 y x86_64) a los nombres que Tauri espera; `tauri build --target
-// universal-apple-darwin` los une con lipo al empaquetar. Nunca usa el Node local.
+// (aarch64 y x86_64), los instala con el triple de cada una (los usa cada pasada de compilación)
+// y crea node-universal-apple-darwin con lipo (lo exige el empaquetado universal). Nunca usa el Node local.
 // La base de descargas se puede apuntar a un directorio local en las pruebas (ANTENA_NODE_DIST).
 const DIST = (process.env.ANTENA_NODE_DIST || `https://nodejs.org/dist/${process.version}`).replace(/\/$/, '');
 const ARCH_TRIPLE = { arm64: 'aarch64-apple-darwin', x64: 'x86_64-apple-darwin' };
@@ -87,27 +88,30 @@ async function universal() {
       await chmod(stagedPath, 0o755);
       staged.push({ stagedPath, arch });
     }
-    // Tauri compila cada arquitectura por separado y espera el sidecar por triple;
-    // el lipo final lo hace `tauri build --target universal-apple-darwin`.
-    // El par se instala junto o no se instala: si algo falla a mitad, se retiran ambos.
-    const dests = staged.map(({ arch }) => path.join(binariesDir, `node-${ARCH_TRIPLE[arch]}`));
+    // El bundler de Tauri NO une los sidecars por arquitectura: para universal-apple-darwin
+    // exige node-universal-apple-darwin ya universal, además del par por-arquitectura que
+    // resuelve cada pasada de compilación. Se crea con lipo de los dos binarios verificados.
+    const universalStaged = path.join(tmp, 'node-universal-apple-darwin');
+    try { await run('lipo', ['-create', ...staged.map(s => s.stagedPath), '-output', universalStaged]); }
+    catch { failThrow('No se pudo crear el sidecar universal con lipo.'); }
+    await chmod(universalStaged, 0o755);
+    // Los tres se instalan juntos o no se instala ninguno: si algo falla a mitad, se retiran.
+    const installs = [
+      ...staged.map(({ stagedPath, arch }) => ({ from: stagedPath, to: path.join(binariesDir, `node-${ARCH_TRIPLE[arch]}`) })),
+      { from: universalStaged, to: path.join(binariesDir, 'node-universal-apple-darwin') },
+    ];
     try {
-      for (const { stagedPath, arch } of staged) {
-        await rename(stagedPath, path.join(binariesDir, `node-${ARCH_TRIPLE[arch]}`));
-      }
-      for (const dest of dests) await stat(dest);
+      for (const { from, to } of installs) await rename(from, to);
+      for (const { to } of installs) await stat(to);
     } catch (error) {
-      await Promise.all(dests.map(dest => rm(dest, { force: true })));
+      await Promise.all(installs.map(({ to }) => rm(to, { force: true })));
       throw error;
     }
-    // Retira el sidecar universal de la versión anterior del script (lipo manual):
-    // si quedara, `tauri build` podría unir ese resto en vez del par por arquitectura.
-    await rm(path.join(binariesDir, 'node-universal-apple-darwin'), { force: true });
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
   const mb = tarballs.map(t => (t.tarball.length / 1048576).toFixed(0)).join(' + ');
-  console.log(`Node ${process.version} universal: binarios oficiales arm64 y x64 por arquitectura en src-tauri/binaries (${mb} MB en tarballs)`);
+  console.log(`Node ${process.version} universal: sidecars oficiales arm64 + x64 y universal (lipo) en src-tauri/binaries (${mb} MB en tarballs)`);
 }
 
 function triple() {

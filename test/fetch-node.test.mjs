@@ -236,6 +236,15 @@ Object.defineProperty(process, 'execPath', { value: process.env.FAKE_EXECUTABLE 
 childProcess.execFileSync = () => 'host: aarch64-apple-darwin\\n';
 childProcess.execFile = (file, args, options, callback) => {
   if (typeof options === 'function') { callback = options; options = {}; }
+  if (file === 'lipo') {
+    // Simula lipo -create <a> <b> -output <out>: concatena las entradas para que el test
+    // verifique que ambas arquitecturas entraron al sidecar universal (lipo real es solo macOS).
+    const outIdx = args.indexOf('-output');
+    const inputs = args.slice(1, outIdx);
+    writeFileSync(args[outIdx + 1], 'LIPO:' + inputs.map(p => readFileSync(p, 'utf8')).join('|'));
+    callback(null);
+    return;
+  }
   return realExecFile(file, args, options, callback);
 };
 syncBuiltinESMExports();
@@ -252,7 +261,7 @@ globalThis.fetch = async url => {
       FAKE_EXECUTABLE: path.join(dir, 'missing-local-node'), FAKE_STATUS: String(status),
       REQUEST_LOG: log },
   });
-  return { dir, dest, destX64, destStale, dist, log, run, distUrl: pathToFileURL(dist).href };
+  return { dir, dest, destX64, destStale, destUniversal: destStale, dist, log, run, distUrl: pathToFileURL(dist).href };
 }
 
 test('package.json expone desktop:node:universal con --universal', () => {
@@ -267,23 +276,24 @@ test('desktop:node:universal extrae los binarios oficiales por arquitectura para
     const r = f.run();
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.stderr, '');
-    assert.equal(r.stdout, `Node ${version} universal: binarios oficiales arm64 y x64 por arquitectura en src-tauri/binaries (0 + 0 MB en tarballs)\n`);
-    // Cada arquitectura queda en el nombre que `tauri build --target universal-apple-darwin` espera.
+    assert.equal(r.stdout, `Node ${version} universal: sidecars oficiales arm64 + x64 y universal (lipo) en src-tauri/binaries (0 + 0 MB en tarballs)\n`);
+    // Cada arquitectura queda en el nombre que cada pasada de compilación de Tauri espera.
     assert.equal(readFileSync(f.dest, 'utf8'), 'synthetic-node-arm64');
     assert.equal(readFileSync(f.destX64, 'utf8'), 'synthetic-node-x64');
     // El preload simula darwin, pero el FS es el real: en Windows chmod no da modos POSIX.
     if (process.platform !== 'win32') {
       assert.equal(statSync(f.dest).mode & 0o777, 0o755);
       assert.equal(statSync(f.destX64).mode & 0o777, 0o755);
+      assert.equal(statSync(f.destUniversal).mode & 0o777, 0o755);
     }
     assert.equal(readFileSync(f.log, 'utf8'), [
       `${f.distUrl}/SHASUMS256.txt`,
       `${f.distUrl}/node-${version}-darwin-arm64.tar.gz`,
       `${f.distUrl}/node-${version}-darwin-x64.tar.gz`,
     ].join('\n') + '\n');
-    // El script no llama a lipo: la unión la hace Tauri al empaquetar el universal,
-    // y retira el sidecar universal de la versión anterior (lipo manual).
-    assert.equal(existsSync(f.destStale), false);
+    // El bundler universal exige node-universal-apple-darwin ya universal: el script lo crea
+    // con lipo de ambos binarios (aquí simulado) y lo instala, sobrescribiendo el resto viejo.
+    assert.equal(readFileSync(f.destUniversal, 'utf8'), 'LIPO:synthetic-node-arm64|synthetic-node-x64');
     // Nunca toca el Node local.
     assert.equal(existsSync(path.join(f.dir, 'missing-local-node')), false);
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
@@ -311,7 +321,7 @@ test('desktop:node:universal falla en la segunda arquitectura sin tocar ningún 
     // Ningún sidecar cambia aunque arm64 ya se hubiera extraído bien.
     assert.equal(readFileSync(f.dest, 'utf8'), 'original');
     assert.equal(readFileSync(f.destX64, 'utf8'), 'original');
-    assert.equal(existsSync(f.destStale), true);
+    assert.equal(readFileSync(f.destStale, 'utf8'), 'stale-universal');
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
 });
 

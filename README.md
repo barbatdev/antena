@@ -96,7 +96,7 @@ pnpm desktop:build   # installer into src-tauri/target/release/bundle/nsis
 On **macOS**, build the universal app (Apple Silicon and Intel in one binary):
 
 ```sh
-pnpm desktop:node:universal   # downloads the official arm64 + x64 Node binaries (SHA-256 verified)
+pnpm desktop:node:universal   # downloads the official arm64 + x64 Node 24 LTS binaries, pinned version (SHA-256 verified)
 pnpm desktop:build:mac        # universal .app and .dmg into src-tauri/target/universal-apple-darwin/release/bundle
 ```
 

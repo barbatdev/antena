@@ -12,6 +12,9 @@ const SCRIPT = path.join(ROOT, 'scripts', 'fetch-node.mjs');
 const payload = 'synthetic-node-executable';
 const hash = createHash('sha256').update(payload).digest('hex');
 const version = process.version;
+// La versión del sidecar universal se fija en el script (Node 24 LTS); los tests la leen de ahí
+// para no duplicar el dato y fallan si algún día deja de ser 24.
+const UNIVERSAL_VERSION = readFileSync(SCRIPT, 'utf8').match(/UNIVERSAL_NODE_VERSION = '(v[^']+)'/)[1];
 
 function fixture({ ci = true, sums = `${hash}  win-x64/node.exe\n`, status = 200 } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'antena-node-sidecar-'));
@@ -206,8 +209,8 @@ function universalFixture({ platform = 'darwin', status = 200, corrupt = {}, omi
   mkdirSync(dist, { recursive: true });
   const hashes = {};
   for (const arch of ARCHS) {
-    const name = `node-${version}-darwin-${arch}.tar.gz`;
-    const root = `node-${version}-darwin-${arch}`;
+    const name = `node-${UNIVERSAL_VERSION}-darwin-${arch}.tar.gz`;
+    const root = `node-${UNIVERSAL_VERSION}-darwin-${arch}`;
     const tree = path.join(dir, 'trees', arch);
     // badTar: el tarball pasa la verificación de hash pero no contiene bin/node.
     const member = badTar.includes(arch) ? `${root}/README` : `${root}/bin/node`;
@@ -218,7 +221,7 @@ function universalFixture({ platform = 'darwin', status = 200, corrupt = {}, omi
   }
   writeFileSync(path.join(dist, 'SHASUMS256.txt'), `${ARCHS
     .filter(arch => !omit.includes(arch))
-    .map(arch => `${corrupt[arch] ?? hashes[arch]}  node-${version}-darwin-${arch}.tar.gz`)
+    .map(arch => `${corrupt[arch] ?? hashes[arch]}  node-${UNIVERSAL_VERSION}-darwin-${arch}.tar.gz`)
     .join('\n')}\n`);
   const dest = path.join(dir, 'src-tauri', 'binaries', 'node-aarch64-apple-darwin');
   const destX64 = path.join(dir, 'src-tauri', 'binaries', 'node-x86_64-apple-darwin');
@@ -290,13 +293,23 @@ test('package.json expone desktop:node:universal con --universal', () => {
   assert.equal(pkg.scripts['desktop:build:mac'], 'tauri build --target universal-apple-darwin --bundles app,dmg');
 });
 
+test('el sidecar universal queda fijado a Node 24 y la release de Windows no cambia', () => {
+  // El mínimo de macOS 13.5 se eligió para Node 24: el sidecar no puede ser el Node del runner.
+  assert.match(UNIVERSAL_VERSION, /^v24\./);
+  // bundle.targets nsis-only y desktop:node en el job de Windows protegen la release existente.
+  const conf = JSON.parse(readFileSync(path.join(ROOT, 'src-tauri', 'tauri.conf.json'), 'utf8'));
+  assert.deepEqual(conf.bundle.targets, ['nsis']);
+  const release = readFileSync(path.join(ROOT, '.github', 'workflows', 'release.yml'), 'utf8');
+  assert.match(release, /run: pnpm desktop:node\n/);
+});
+
 test('desktop:node:universal extrae los binarios oficiales por arquitectura para Tauri', { skip: HAS_TAR ? false : 'tar no disponible' }, () => {
   const f = universalFixture();
   try {
     const r = f.run();
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.stderr, '');
-    assert.equal(r.stdout, `Node ${version} universal: sidecars oficiales arm64 + x64 y universal (lipo) en src-tauri/binaries (0 + 0 MB en tarballs)\n`);
+    assert.equal(r.stdout, `Node ${UNIVERSAL_VERSION} universal: sidecars oficiales arm64 + x64 y universal (lipo) en src-tauri/binaries (0 + 0 MB en tarballs)\n`);
     // Cada arquitectura queda en el nombre que cada pasada de compilación de Tauri espera.
     assert.equal(readFileSync(f.dest, 'utf8'), 'synthetic-node-arm64');
     assert.equal(readFileSync(f.destX64, 'utf8'), 'synthetic-node-x64');
@@ -308,8 +321,8 @@ test('desktop:node:universal extrae los binarios oficiales por arquitectura para
     }
     assert.equal(readFileSync(f.log, 'utf8'), [
       `${f.distUrl}/SHASUMS256.txt`,
-      `${f.distUrl}/node-${version}-darwin-arm64.tar.gz`,
-      `${f.distUrl}/node-${version}-darwin-x64.tar.gz`,
+      `${f.distUrl}/node-${UNIVERSAL_VERSION}-darwin-arm64.tar.gz`,
+      `${f.distUrl}/node-${UNIVERSAL_VERSION}-darwin-x64.tar.gz`,
     ].join('\n') + '\n');
     // El bundler universal exige node-universal-apple-darwin ya universal: el script lo crea
     // con lipo de ambos binarios (aquí simulado) y lo instala, sobrescribiendo el resto viejo.
@@ -325,7 +338,7 @@ test('desktop:node:universal rechaza un sha256 que no coincide sin tocar el side
     const r = f.run();
     assert.equal(r.status, 1);
     assert.equal(r.stdout, '');
-    assert.equal(r.stderr, `✗ SHA-256 de node-${version}-darwin-arm64.tar.gz no coincide con SHASUMS256.txt.\n`);
+    assert.equal(r.stderr, `✗ SHA-256 de node-${UNIVERSAL_VERSION}-darwin-arm64.tar.gz no coincide con SHASUMS256.txt.\n`);
     assert.equal(readFileSync(f.dest, 'utf8'), 'original');
     assert.equal(readFileSync(f.destX64, 'utf8'), 'original');
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
@@ -337,7 +350,7 @@ test('desktop:node:universal falla en la segunda arquitectura sin tocar ningún 
     const r = f.run();
     assert.equal(r.status, 1);
     assert.equal(r.stdout, '');
-    assert.equal(r.stderr, `✗ No se pudo extraer bin/node de node-${version}-darwin-x64.tar.gz.\n`);
+    assert.equal(r.stderr, `✗ No se pudo extraer bin/node de node-${UNIVERSAL_VERSION}-darwin-x64.tar.gz.\n`);
     // Ningún sidecar cambia aunque arm64 ya se hubiera extraído bien.
     assert.equal(readFileSync(f.dest, 'utf8'), 'original');
     assert.equal(readFileSync(f.destX64, 'utf8'), 'original');
@@ -359,8 +372,8 @@ test('desktop:node:universal falla fuera de macOS sin descargar nada', { skip: H
 
 test('desktop:node:universal falla cerrado sin entrada válida o con HTTP 503', { skip: HAS_TAR ? false : 'tar no disponible' }, () => {
   const cases = [
-    { options: { omit: ['arm64'] }, error: `✗ SHASUMS256.txt no contiene una única entrada válida para node-${version}-darwin-arm64.tar.gz.\n` },
-    { options: { status: 503 }, error: `✗ No se pudo descargar SHASUMS256.txt de Node ${version} (503).\n` },
+    { options: { omit: ['arm64'] }, error: `✗ SHASUMS256.txt no contiene una única entrada válida para node-${UNIVERSAL_VERSION}-darwin-arm64.tar.gz.\n` },
+    { options: { status: 503 }, error: `✗ No se pudo descargar SHASUMS256.txt de Node ${UNIVERSAL_VERSION} (503).\n` },
   ];
   for (const { options, error } of cases) {
     const f = universalFixture(options);

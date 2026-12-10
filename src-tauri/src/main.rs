@@ -1552,13 +1552,22 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn window_position_targets_the_chosen_monitor_in_logical_points() {
-        // Retina integrada (escala 2) con una externa a su derecha (escala 1): la posición física
-        // de la externa, convertida con la escala de la pantalla donde está la ventana, caería en
-        // otra pantalla; en puntos lógicos globales llega a la elegida (#243).
+        // Retina integrada (escala 2) de ancho lógico ~2056 (4112 físicos) con una externa a su
+        // derecha: la externa empieza en el origen físico 4112 (lógico ~2056). Convertir ese
+        // origen físico con la escala de la pantalla donde está la ventana caería en otra
+        // pantalla; en puntos lógicos globales llega a la elegida (#243).
         assert_eq!(window_position(4112, 0, 1.0), Position::Logical(tauri::LogicalPosition::new(4132.0, 20.0)));
         assert_eq!(window_position(0, 0, 2.0), Position::Logical(tauri::LogicalPosition::new(20.0, 20.0)));
         // una escala desconocida nunca divide por cero
         assert_eq!(window_position(100, 40, 0.0), Position::Logical(tauri::LogicalPosition::new(120.0, 60.0)));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn window_position_uses_physical_pixels_on_windows_and_linux() {
+        // Windows y Linux reciben píxeles físicos del monitor destino, sin convertir por escala (#243)
+        assert_eq!(window_position(100, 40, 2.0), Position::Physical(tauri::PhysicalPosition { x: 120, y: 60 }));
+        assert_eq!(window_position(0, 0, 1.0), Position::Physical(tauri::PhysicalPosition { x: 20, y: 20 }));
     }
 
     #[test]
@@ -1572,14 +1581,30 @@ mod tests {
     #[test]
     fn macos_native_behavior_stays_cfg_gated() {
         // Dock, reapertura al pulsar el icono y plantilla de la barra de menús: cada cambio de
-        // macOS vive tras #[cfg(target_os = "macos")] para que Windows y Linux no cambien (#243)
+        // macOS vive tras #[cfg(target_os = "macos")] para que Windows y Linux no cambien (#243).
+        // Se busca cada marcador en el código de producción (antes de este módulo de tests) y se
+        // comprueba que la primera línea #[cfg(...)] hacia arriba es exactamente la puerta de macOS.
         let src = include_str!("main.rs");
+        let prod = &src[..src.find("\n#[cfg(test)]\nmod tests {").expect("falta mod tests")];
         for marker in [
             "app.set_activation_policy(tauri::ActivationPolicy::Regular)",
             "RunEvent::Reopen",
             "icon_as_template(true)",
         ] {
-            assert!(src.contains(marker), "falta {marker}");
+            let at = prod.find(marker).unwrap_or_else(|| panic!("falta {marker}"));
+            // hacia arriba desde el marcador: la primera línea #[cfg(...)] encontrada es la puerta
+            // del ítem; una línea de código pegada al margen significa que se salió del ítem sin cfg
+            let mut gate = None;
+            for line in prod[..at].lines().rev() {
+                if line.trim_start().starts_with("#[cfg(") {
+                    gate = Some(line.trim_start());
+                    break;
+                }
+                if !line.starts_with(' ') && !line.trim_start().starts_with("//") && !line.trim_start().starts_with("#[") && !line.trim().is_empty() {
+                    break;
+                }
+            }
+            assert_eq!(gate, Some("#[cfg(target_os = \"macos\")]"), "{marker} tiene que vivir tras #[cfg(target_os = \"macos\")]");
         }
     }
 }

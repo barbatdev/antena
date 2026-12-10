@@ -97,7 +97,7 @@ On **macOS**, build the universal app (Apple Silicon and Intel in one binary):
 
 ```sh
 pnpm desktop:node:universal   # downloads the official arm64 + x64 Node binaries (SHA-256 verified)
-pnpm desktop:build:mac        # universal .app and .dmg into src-tauri/target/release/bundle
+pnpm desktop:build:mac        # universal .app and .dmg into src-tauri/target/universal-apple-darwin/release/bundle
 ```
 
 Both are separate from the Windows build: `desktop:build` still produces the same NSIS installer.

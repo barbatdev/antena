@@ -10,8 +10,9 @@
 // contra SHASUMS256.txt oficial antes de copiarlo; macOS copia el Node de setup-node sin red;
 // cualquier otra plataforma falla en CI. Fuera de CI conserva la copia local sin red. En
 // macOS universal, ambos binarios descargados se verifican siempre, también fuera de CI.
-// ANTENA_NODE_DIST apunta las descargas universales a otro origen (p. ej. un directorio
-// file:// con los tarballs y SHASUMS256.txt) para pruebas; por defecto, nodejs.org.
+// ANTENA_NODE_DIST apunta las descargas universales a otro origen HTTP(S) (p. ej. un mirror
+// con los tarballs y SHASUMS256.txt) para pruebas; por defecto, nodejs.org. Solo HTTP(S):
+// el fetch nativo de Node no admite file://.
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -40,9 +41,12 @@ const DIST = (process.env.ANTENA_NODE_DIST || `https://nodejs.org/dist/${process
 const ARCH_TRIPLE = { arm64: 'aarch64-apple-darwin', x64: 'x86_64-apple-darwin' };
 
 function expectedHash(sums, filename) {
-  const re = new RegExp(`^([0-9a-f]{64})  \\*?${filename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
-  const found = sums.split(/\r?\n/).map(line => line.match(re)?.[1].toLowerCase()).filter(Boolean);
-  return found.length === 1 ? found[0] : null;
+  // Regla de main: se cuenta toda línea que termine en el archivo (aunque esté mal formada)
+  // y se exige exactamente una, que además tenga formato válido. Un duplicado roto no se ignora.
+  const escaped = filename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const entries = sums.split(/\r?\n/).filter(line => new RegExp(`\\s\\*?${escaped}$`).test(line));
+  const expected = entries.length === 1 && entries[0].match(new RegExp(`^([0-9a-f]{64})  \\*?${escaped}$`, 'i'))?.[1].toLowerCase();
+  return expected || null;
 }
 
 async function download(url, label) {
@@ -104,8 +108,13 @@ async function universal() {
       for (const { from, to } of installs) await rename(from, to);
       for (const { to } of installs) await stat(to);
     } catch (error) {
-      await Promise.all(installs.map(({ to }) => rm(to, { force: true })));
-      throw error;
+      try {
+        await Promise.all(installs.map(({ to }) => rm(to, { force: true })));
+      } catch {
+        // Si la limpieza falla, no tapa el error original.
+        throw error;
+      }
+      throw new Error(`${error.message} (se retiraron los destinos, incluido un par anterior que funcionaba; vuelve a ejecutar pnpm desktop:node:universal)`);
     }
   } finally {
     await rm(tmp, { recursive: true, force: true });

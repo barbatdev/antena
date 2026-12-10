@@ -115,6 +115,12 @@ test('release: YAML aísla build y firma en runners y permisos distintos', () =>
     assert.equal(build.steps[0].if, "github.ref != 'refs/heads/main'");
   }
   assert.deepEqual(release.needs, ['build-windows', 'build-macos']);
+  // #245: un fallo de macOS no bloquea la release de Windows; los pasos de macOS se omiten.
+  assert.equal(release.if, "${{ always() && needs.build-windows.result == 'success' }}");
+  for (const nombre of ['Descargar la app de macOS sin firmar', 'Localizar la app de macOS para firma', 'Firmar el actualizador de macOS', 'Comprobar la firma del actualizador de macOS']) {
+    assert.equal(step(release.steps, nombre).if, "${{ needs.build-macos.result == 'success' }}", `${nombre} se omite si macOS falla`);
+  }
+  assert.equal(step(release.steps, 'Manifiesto del updater (latest.json)').env.MAC_OK, '${{ needs.build-macos.result }}');
   assert.equal(release.environment, 'PROD-release');
   assert.equal(release.permissions.contents, 'write');
   assert.deepEqual(release.env, { VERSION: '${{ inputs.version }}' });
@@ -128,8 +134,8 @@ test('release: YAML aísla build y firma en runners y permisos distintos', () =>
   ]);
   assert.deepEqual(release.steps.filter(s => s.uses).map(s => s.uses), [
     'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020',
-    'actions/download-artifact@d3f86a106f0bac45b974a628896c90dbdf5c8093',
-    'actions/download-artifact@d3f86a106f0bac45b974a628896c90dbdf5c8093',
+    'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093',
+    'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093',
     'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02',
   ]);
   for (const build of [win, mac]) {
@@ -197,7 +203,8 @@ test('release: las guardas rechazan releases y tags existentes y fallan cerradas
         const prefix = 'gh() { return "$GH_STATUS"; }\ngit() { printf "%s\\n" "$*" >> "$CALLS"; return "$GIT_STATUS"; }\n';
         const r = spawnSync(bash, ['-e', '-o', 'pipefail', '-c', prefix + guard.run], {
           encoding: 'utf8', timeout: 60_000,
-          env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, VERSION: '1.2.3', GITHUB_REPOSITORY: 'egdev6/antena', GH_STATUS: String(row.gh), GIT_STATUS: String(row.git), CALLS: calls },
+          // HOME: on the hosted macOS runner a Homebrew shim on PATH writes «$HOME must be set to run brew» to stderr without it (#407).
+          env: { PATH: process.env.PATH, HOME: process.env.HOME, SystemRoot: process.env.SystemRoot, VERSION: '1.2.3', GITHUB_REPOSITORY: 'egdev6/antena', GH_STATUS: String(row.gh), GIT_STATUS: String(row.git), CALLS: calls },
         });
         assert.equal(r.status, row.status, r.stderr);
         assert.equal(r.stdout, row.out);
@@ -310,7 +317,10 @@ test('release: el borrador junta Windows y macOS y latest.json lleva las tres pl
     EXE: '${{ steps.exe.outputs.path }}',
     TGZ: '${{ steps.mac.outputs.tgz }}',
     DMG: '${{ steps.mac.outputs.dmg }}',
+    MAC_OK: '${{ needs.build-macos.result }}',
   });
+  // con macOS caído, el borrador sale solo con los archivos de Windows (rama else del if).
+  assert.match(borrador.run, /gh release create "v\$VERSION" "\$EXE" "\$EXE\.sig" latest\.json --draft/);
 });
 
 function signerFixture(mode) {
@@ -391,4 +401,67 @@ test('tauri signer produce un .sig con la versión usando una clave sintética',
     assert.ok(signature.length > 0);
     assert.match(Buffer.from(signature, 'base64').toString('utf8'), /trusted comment:.*1\.2\.3/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// #245: el manifiesto se ejecuta tal cual sobre unos .sig falsos. Con MAC_OK=success lleva las
+// tres plataformas; con MAC_OK=failure solo Windows y ni siquiera lee el .sig de macOS, para que
+// un fallo del build de macOS no bloquee la release de Windows.
+function manifestFixture(macOk, { macSig = true } = {}) {
+  const run = step(workflow().jobs['sign-and-release'].steps, 'Manifiesto del updater (latest.json)').run;
+  const script = run.match(/node --input-type=module - <<'NODE'\n([\s\S]*?)\nNODE/)?.[1];
+  assert.ok(script, 'script del manifiesto');
+  const dir = mkdtempSync(path.join(tmpdir(), 'antena-release-manifest-'));
+  mkdirSync(path.join(dir, 'docs', 'releases'), { recursive: true });
+  writeFileSync(path.join(dir, 'docs', 'releases', 'v1.2.3.md'), '# notas\nhola\n');
+  const exe = path.join(dir, 'antena_1.2.3_x64-setup.exe');
+  writeFileSync(exe + '.sig', 'firma-win\n');
+  const tgz = path.join(dir, 'antena.app.tar.gz');
+  if (macSig) writeFileSync(tgz + '.sig', 'firma-mac\n');
+  const exec = () => spawnSync(process.execPath, ['--input-type=module', '-'], {
+    cwd: dir, input: script, encoding: 'utf8', timeout: 60_000,
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, VERSION: '1.2.3', EXE: exe, TGZ: tgz, MAC_OK: macOk, GITHUB_REPOSITORY: 'egdev6/antena' },
+  });
+  return { dir, exec };
+}
+
+test('release: el manifiesto lleva las tres plataformas cuando el build de macOS terminó bien', () => {
+  const f = manifestFixture('success');
+  try {
+    const r = f.exec();
+    assert.equal(r.status, 0, r.stderr);
+    const manifest = JSON.parse(readFileSync(path.join(f.dir, 'latest.json'), 'utf8'));
+    assert.deepEqual(Object.keys(manifest.platforms), ['windows-x86_64', 'darwin-aarch64', 'darwin-x86_64']);
+    const darwin = { signature: 'firma-mac', url: 'https://github.com/egdev6/antena/releases/download/v1.2.3/antena.app.tar.gz' };
+    assert.deepEqual(manifest.platforms['darwin-aarch64'], darwin);
+    assert.deepEqual(manifest.platforms['darwin-x86_64'], darwin);
+    assert.equal(manifest.platforms['windows-x86_64'].signature, 'firma-win');
+  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+test('release: con el build de macOS caído el manifiesto es solo Windows y no lee el .sig de macOS', () => {
+  // sin .sig de macOS: si el script intentara leerlo, fallaría; debe salir 0 y solo Windows.
+  const f = manifestFixture('failure', { macSig: false });
+  try {
+    const r = f.exec();
+    assert.equal(r.status, 0, r.stderr);
+    const manifest = JSON.parse(readFileSync(path.join(f.dir, 'latest.json'), 'utf8'));
+    assert.deepEqual(Object.keys(manifest.platforms), ['windows-x86_64']);
+    assert.equal(manifest.platforms['windows-x86_64'].signature, 'firma-win');
+  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+// #245: dentro del workflow de release, una misma acción usada en varios pasos debe llevar el
+// mismo SHA en todos (p. ej. download-artifact en la descarga de Windows y de macOS). Evita que
+// un SHA mal copiado en un paso diverja del otro. No lee historial de git ni otros workflows.
+test('release: cada acción fijada por SHA usa el mismo SHA en todos los pasos del workflow', () => {
+  const src = readFileSync(WORKFLOW, 'utf8');
+  const porAccion = new Map();
+  for (const m of src.matchAll(/uses:\s*([\w.-]+\/[\w.-]+)@([0-9a-f]{40})/g)) {
+    const [, action, sha] = m;
+    if (!porAccion.has(action)) porAccion.set(action, new Set());
+    porAccion.get(action).add(sha);
+  }
+  for (const [action, shas] of porAccion) {
+    assert.equal(shas.size, 1, `${action} fijada con SHAs distintos en release.yml: ${[...shas].join(' | ')}`);
+  }
 });

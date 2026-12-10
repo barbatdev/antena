@@ -177,7 +177,7 @@ test('release: latest.json lleva las tres plataformas con URL y firma (Windows i
     writeFileSync(tgz + '.sig', 'firma-mac-de-prueba\n');
     const r = spawnSync(process.execPath, ['--input-type=module', '-'], {
       cwd: dir, input: script.replace(/^ {10}/gm, ''), encoding: 'utf8',
-      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, VERSION: '1.2.3', EXE: exe, TGZ: tgz, GITHUB_REPOSITORY: 'egdev6/antena' },
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, VERSION: '1.2.3', EXE: exe, TGZ: tgz, MAC_OK: 'success', GITHUB_REPOSITORY: 'egdev6/antena' },
     });
     assert.equal(r.status, 0, r.stderr);
     const manifest = JSON.parse(readFileSync(path.join(dir, 'latest.json'), 'utf8'));

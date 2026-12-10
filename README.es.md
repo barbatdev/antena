@@ -96,8 +96,8 @@ pnpm desktop:build   # instalador en src-tauri/target/release/bundle/nsis
 En **macOS**, genera la app universal (Apple Silicon e Intel en un mismo binario):
 
 ```sh
-pnpm desktop:node:universal   # descarga los binarios oficiales de Node arm64 + x64 (SHA-256 verificado)
-pnpm desktop:build:mac        # .app y .dmg universales en src-tauri/target/release/bundle
+pnpm desktop:node:universal   # descarga los binarios oficiales de Node 24 LTS arm64 + x64, versión fija (SHA-256 verificado)
+pnpm desktop:build:mac        # .app y .dmg universales en src-tauri/target/universal-apple-darwin/release/bundle
 ```
 
 Ambos comandos son independientes del build de Windows: `desktop:build` sigue generando el mismo instalador NSIS.

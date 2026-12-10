@@ -26,7 +26,7 @@
     "active": true,
     "targets": ["nsis"],
     "macOS": {
-      "minimumSystemVersion": "12.0"
+      "minimumSystemVersion": "13.5"
     },
     "publisher": "EGDEV",
     "shortDescription": "Alertas, chat y control del programa de emisión para los directos de EGDEV",

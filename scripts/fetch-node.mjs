@@ -10,8 +10,10 @@
 // contra SHASUMS256.txt oficial antes de copiarlo; macOS copia el Node de setup-node sin red;
 // cualquier otra plataforma falla en CI. Fuera de CI conserva la copia local sin red. En
 // macOS universal, ambos binarios descargados se verifican siempre, también fuera de CI.
-// ANTENA_NODE_DIST apunta las descargas universales a otro origen (p. ej. un directorio
-// file:// con los tarballs y SHASUMS256.txt) para pruebas; por defecto, nodejs.org.
+// ANTENA_NODE_DIST apunta las descargas universales a otro origen HTTP(S) (p. ej. un mirror
+// con los tarballs y SHASUMS256.txt) para pruebas; por defecto, nodejs.org. Solo HTTP(S):
+// el fetch nativo de Node no admite file://. El sidecar universal usa una versión fija de
+// Node 24 (LTS), nunca el Node con el que se ejecuta el script.
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -35,14 +37,20 @@ function failThrow(message) { throw new Error(message); }
 // Sidecar universal de macOS: extrae los binarios oficiales de nodejs.org por arquitectura
 // (aarch64 y x86_64), los instala con el triple de cada una (los usa cada pasada de compilación)
 // y crea node-universal-apple-darwin con lipo (lo exige el empaquetado universal). Nunca usa el Node local.
-// La base de descargas se puede apuntar a un directorio local en las pruebas (ANTENA_NODE_DIST).
-const DIST = (process.env.ANTENA_NODE_DIST || `https://nodejs.org/dist/${process.version}`).replace(/\/$/, '');
+// La base de descargas se puede apuntar a otro origen HTTP(S) en las pruebas (ANTENA_NODE_DIST).
+// El sidecar universal se fija a una versión exacta de Node 24 (LTS): el mínimo de macOS 13.5
+// se eligió para Node 24, y empaquetar el Node del runner (p. ej. v26) cambiaría ese requisito.
+const UNIVERSAL_NODE_VERSION = 'v24.24.0';
+const DIST = (process.env.ANTENA_NODE_DIST || `https://nodejs.org/dist/${UNIVERSAL_NODE_VERSION}`).replace(/\/$/, '');
 const ARCH_TRIPLE = { arm64: 'aarch64-apple-darwin', x64: 'x86_64-apple-darwin' };
 
 function expectedHash(sums, filename) {
-  const re = new RegExp(`^([0-9a-f]{64})  \\*?${filename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
-  const found = sums.split(/\r?\n/).map(line => line.match(re)?.[1].toLowerCase()).filter(Boolean);
-  return found.length === 1 ? found[0] : null;
+  // Regla de main: se cuenta toda línea que termine en el archivo (aunque esté mal formada)
+  // y se exige exactamente una, que además tenga formato válido. Un duplicado roto no se ignora.
+  const escaped = filename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const entries = sums.split(/\r?\n/).filter(line => new RegExp(`\\s\\*?${escaped}$`).test(line));
+  const expected = entries.length === 1 && entries[0].match(new RegExp(`^([0-9a-f]{64})  \\*?${escaped}$`, 'i'))?.[1].toLowerCase();
+  return expected || null;
 }
 
 async function download(url, label) {
@@ -55,10 +63,10 @@ async function download(url, label) {
 
 async function universal() {
   if (process.platform !== 'darwin') fail('El binario universal de Node solo se puede crear en macOS (darwin).');
-  const sums = await download(`${DIST}/SHASUMS256.txt`, `SHASUMS256.txt de Node ${process.version}`).then(b => b.toString('utf8'));
+  const sums = await download(`${DIST}/SHASUMS256.txt`, `SHASUMS256.txt de Node ${UNIVERSAL_NODE_VERSION}`).then(b => b.toString('utf8'));
   const tarballs = [];
   for (const arch of ['arm64', 'x64']) {
-    const filename = `node-${process.version}-darwin-${arch}.tar.gz`;
+    const filename = `node-${UNIVERSAL_NODE_VERSION}-darwin-${arch}.tar.gz`;
     const expected = expectedHash(sums, filename);
     if (!expected) failThrow(`SHASUMS256.txt no contiene una única entrada válida para ${filename}.`);
     const tarball = await download(`${DIST}/${filename}`, filename);
@@ -80,7 +88,7 @@ async function universal() {
       const outDir = path.join(tmp, arch);
       await writeFile(tarballPath, tarball);
       await mkdir(outDir, { recursive: true });
-      const root = `node-${process.version}-darwin-${arch}`;
+      const root = `node-${UNIVERSAL_NODE_VERSION}-darwin-${arch}`;
       try { await run('tar', ['-xzf', tarballPath, '-C', outDir, `${root}/bin/node`]); }
       catch { failThrow(`No se pudo extraer bin/node de ${filename}.`); }
       const stagedPath = path.join(tmp, `node-${ARCH_TRIPLE[arch]}`);
@@ -102,16 +110,20 @@ async function universal() {
     ];
     try {
       for (const { from, to } of installs) await rename(from, to);
-      for (const { to } of installs) await stat(to);
     } catch (error) {
-      await Promise.all(installs.map(({ to }) => rm(to, { force: true })));
-      throw error;
+      try {
+        await Promise.all(installs.map(({ to }) => rm(to, { force: true })));
+      } catch {
+        // Si la limpieza falla, no tapa el error original.
+        throw error;
+      }
+      throw new Error(`${error.message} (se retiraron los destinos, incluido un par anterior que funcionaba; vuelve a ejecutar pnpm desktop:node:universal)`);
     }
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
   const mb = tarballs.map(t => (t.tarball.length / 1048576).toFixed(0)).join(' + ');
-  console.log(`Node ${process.version} universal: sidecars oficiales arm64 + x64 y universal (lipo) en src-tauri/binaries (${mb} MB en tarballs)`);
+  console.log(`Node ${UNIVERSAL_NODE_VERSION} universal: sidecars oficiales arm64 + x64 y universal (lipo) en src-tauri/binaries (${mb} MB en tarballs)`);
 }
 
 function triple() {

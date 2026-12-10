@@ -256,7 +256,7 @@ jobs:
             if [ "$status" -ne 2 ]; then echo "::error::No se pudo comprobar el tag v$VERSION."; exit 1; fi
           fi
       - name: Descargar el instalador sin firmar
-        uses: actions/download-artifact@d3f86a106f0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: antena-windows-unsigned
           path: ${{ runner.temp }}/antena-unsigned
